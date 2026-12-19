@@ -25,7 +25,7 @@ function writeTranscript(directory, steps) {
   writeFileSync(file, `${steps.map((step) => JSON.stringify(step)).join('\n')}\n`)
 }
 
-async function fixture(t) {
+async function fixture(t, opts = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'agy-history-rotation-'))
   const logs = []
   writeFileSync(join(directory, 'updates.jsonl'), '')
@@ -44,6 +44,7 @@ async function fixture(t) {
     exportPollMs: 40,
     watchPollMs: 40,
     log: (line) => logs.push(String(line)),
+    ...opts,
   })
   t.after(async () => {
     await runtime.stop()
@@ -380,6 +381,107 @@ test('multi-round turn with text+tool, thinking+text+parallel out-of-order tools
   assert.deepEqual(f.rotations().slice(f.seedRotations), [])
 })
 
+test('interleaved post-tool text and early parallel tool completion stay in one PLANNER_RESPONSE step with zero rotations', async (t) => {
+  // 1. Response text arriving after the first tool_call stays attached to the same PLANNER_RESPONSE (no tool_use/text divergence).
+  const f1 = await liveToolTurn(t, [
+    { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Plan interleaved check' } },
+    { sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } },
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Checking a and b.' } },
+    { sessionUpdate: 'tool_call', toolCallId: 'tc2', title: 'view_file', rawInput: { AbsolutePath: '/tmp/b' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', rawOutput: 'contents of a' },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'tc2', status: 'completed', rawOutput: 'contents of b' },
+  ])
+  const uses1 = f1.live.items.filter((item) => item.kind === 'tool_use')
+  const text1 = f1.live.items.find((item) => item.text === 'Checking a and b.')
+  const thought1 = f1.live.items.find((item) => item.kind === 'thinking')
+  assert.ok(thought1 && text1 && uses1.length === 2)
+  assert.equal(thought1.seq, text1.seq)
+  assert.equal(uses1[0].seq, text1.seq)
+  assert.equal(uses1[1].seq, text1.seq)
+  writeTranscript(f1.directory, [
+    ...seedSteps,
+    userStep(f1.first - 1, 'Check the files', f1.at(f1.first)),
+    toolStep(f1.first, f1.at(f1.first + 1), [viewFile('/tmp/a'), viewFile('/tmp/b')], {
+      thinking: 'Plan interleaved check',
+      content: 'Checking a and b.',
+    }),
+    resultStep(f1.first + 1, 'contents of a', f1.at(f1.first + 2)),
+    resultStep(f1.first + 2, 'contents of b', f1.at(f1.first + 3)),
+    replyStep(f1.first + 3, 'Files checked', f1.at(f1.first + 4)),
+  ])
+  const final1 = f1.live.items.find((item) => item.text === 'Files checked')
+  await until('post-tool-text response handed off cleanly', () => f1.node.all('session.items').slice(f1.batchCount)
+    .find((batch) => batch.history === f1.live.history && batch.update === true && batch.items?.some((item) => item.id === final1.id)))
+  assert.deepEqual(f1.rotations().slice(f1.seedRotations), [])
+
+  // 2. A parallel tool completing while a sibling is still running before another parallel tool_call arrives keeps one PLANNER_RESPONSE step,
+  //    while a subsequent tool round after all prior tools finished (with no thinking or text) starts a fresh PLANNER_RESPONSE step.
+  const f2 = await liveToolTurn(t, [
+    { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Read interleaved parallel calls' } },
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Inspecting all three.' } },
+    { sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } },
+    { sessionUpdate: 'tool_call', toolCallId: 'tc2', title: 'view_file', rawInput: { AbsolutePath: '/tmp/b' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', rawOutput: 'contents of a' },
+    { sessionUpdate: 'tool_call', toolCallId: 'tc3', title: 'view_file', rawInput: { AbsolutePath: '/tmp/c' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'tc3', status: 'completed', rawOutput: 'contents of c' },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'tc2', status: 'completed', rawOutput: 'contents of b' },
+    // Next round starts directly with a tool call (no thinking, no narration) after all parallel calls on round 1 finished.
+    { sessionUpdate: 'tool_call', toolCallId: 'tc4', title: 'view_file', rawInput: { AbsolutePath: '/tmp/d' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'tc4', status: 'completed', rawOutput: 'contents of d' },
+  ])
+  const uses2 = f2.live.items.filter((item) => item.kind === 'tool_use')
+  const results2 = f2.live.items.filter((item) => item.kind === 'tool_result')
+  assert.equal(uses2.length, 4)
+  assert.equal(uses2[0].seq, uses2[1].seq)
+  assert.equal(uses2[1].seq, uses2[2].seq)
+  assert.notEqual(uses2[3].seq, uses2[0].seq)
+  assert.deepEqual(results2.map((item) => [item.seq, item.text]), [
+    [f2.first + 2, 'contents of a'],
+    [f2.first + 3, 'contents of b'],
+    [f2.first + 4, 'contents of c'],
+    [f2.first + 6, 'contents of d'],
+  ])
+  writeTranscript(f2.directory, [
+    ...seedSteps,
+    userStep(f2.first - 1, 'Check the files', f2.at(f2.first)),
+    toolStep(f2.first, f2.at(f2.first + 1), [viewFile('/tmp/a'), viewFile('/tmp/b'), viewFile('/tmp/c')], {
+      thinking: 'Read interleaved parallel calls',
+      content: 'Inspecting all three.',
+    }),
+    resultStep(f2.first + 1, 'contents of a', f2.at(f2.first + 2)),
+    resultStep(f2.first + 2, 'contents of b', f2.at(f2.first + 3)),
+    resultStep(f2.first + 3, 'contents of c', f2.at(f2.first + 4)),
+    toolStep(f2.first + 4, f2.at(f2.first + 5), [viewFile('/tmp/d')]),
+    resultStep(f2.first + 5, 'contents of d', f2.at(f2.first + 6)),
+    replyStep(f2.first + 6, 'Files checked', f2.at(f2.first + 7)),
+  ])
+  const final2 = f2.live.items.find((item) => item.text === 'Files checked')
+  await until('early-completing parallel calls handed off cleanly', () => f2.node.all('session.items').slice(f2.batchCount)
+    .find((batch) => batch.history === f2.live.history && batch.update === true && batch.items?.some((item) => item.id === final2.id)))
+  assert.deepEqual(f2.rotations().slice(f2.seedRotations), [])
+
+  // 3. Single tool call where text arrives while the tool is still running attaches text before the tool result.
+  const f3 = await liveToolTurn(t, [
+    { sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } },
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reading a now.' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', rawOutput: 'contents of a' },
+  ])
+  const use3 = f3.live.items.find((item) => item.kind === 'tool_use')
+  const text3 = f3.live.items.find((item) => item.text === 'Reading a now.')
+  assert.equal(use3.seq, text3.seq)
+  writeTranscript(f3.directory, [
+    ...seedSteps,
+    userStep(f3.first - 1, 'Check the files', f3.at(f3.first)),
+    toolStep(f3.first, f3.at(f3.first + 1), [viewFile('/tmp/a')], { content: 'Reading a now.' }),
+    resultStep(f3.first + 1, 'contents of a', f3.at(f3.first + 2)),
+    replyStep(f3.first + 2, 'Files checked', f3.at(f3.first + 3)),
+  ])
+  const final3 = f3.live.items.find((item) => item.text === 'Files checked')
+  await until('single-tool post-call text handed off cleanly', () => f3.node.all('session.items').slice(f3.batchCount)
+    .find((batch) => batch.history === f3.live.history && batch.update === true && batch.items?.some((item) => item.id === final3.id)))
+  assert.deepEqual(f3.rotations().slice(f3.seedRotations), [])
+})
+
 test('a real kind mismatch between live and export still rotates and names both kinds', async (t) => {
   const f = await liveToolTurn(t, [
     { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Plan the check' } },
@@ -493,8 +595,65 @@ test('mid-turn steer with thinking and streamed reply hands off with zero rotati
   assert.deepEqual(f.rotations().slice(seedRotations), [])
 })
 
-test('interrupted turn with thinking and partial text hands off when export matches and rotates when export diverges', async (t) => {
-  // 1. Aligned partial export keeps history without rotating.
+test('delayed steer export keeps steered input ahead of the next round thinking and hands off with zero rotations', async (t) => {
+  const f = await fixture(t)
+  writeTranscript(f.directory, seedSteps)
+  await f.node.peer.call('session.items', { session_id: SESSION })
+  const seedRotations = f.rotations().length
+
+  await f.node.peer.call('session.send', { session_id: SESSION, text: 'Check part one', client_msg_id: 'msg-dsteer-1' })
+  await until('initial prompt started', () => f.calls().filter((c) => c.method === 'session/prompt').length === 1)
+  f.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Inspecting part one' } })
+  f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Part one ' } })
+  await until('initial text streaming', () => f.node.last('session.delta')?.text === 'Part one ')
+
+  const ack = await f.node.peer.call('session.send', {
+    session_id: SESSION, text: 'Also check part two', steer: true, client_msg_id: 'msg-dsteer-2',
+  })
+  assert.deepEqual(ack, { ok: true })
+  await until('steer prompt started', () => f.calls().filter((c) => c.method === 'session/prompt').length === 2)
+  f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done.' } })
+  await until('part one completed in stream', () => f.node.last('session.delta')?.text === 'Part one done.')
+
+  // Next-round thinking arrives BEFORE the steered input is flushed to disk.
+  f.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Inspecting part two' } })
+  f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Part two done.' } })
+  f.update({ end: true })
+
+  const live = await until('delayed steer reply settled live', async () => {
+    const page = await f.node.peer.call('session.items', { session_id: SESSION })
+    return page.items.some((item) => item.text === 'Part two done.') ? page : null
+  })
+  const livePart1 = live.items.find((item) => item.text === 'Part one done.')
+  const liveSteer = live.items.find((item) => item.text === 'Also check part two')
+  const liveThought2 = live.items.find((item) => item.text === 'Inspecting part two')
+  const livePart2 = live.items.find((item) => item.text === 'Part two done.')
+  assert.ok(livePart1 && liveSteer && liveThought2 && livePart2)
+  assert.equal(liveSteer.seq, livePart1.seq + 1, 'steered input must follow prior reply before next-round thinking')
+  assert.equal(liveThought2.seq, liveSteer.seq + 1, 'next-round thinking must follow steered input')
+  assert.equal(liveThought2.seq, livePart2.seq, 'next-round thinking and reply must share one PLANNER_RESPONSE step')
+
+  const at = (seq) => wholeSecondLater(live.items.find((item) => item.seq === seq).ts)
+  const first = live.items.find((item) => item.text === 'Check part one').seq
+  const batchCount = f.node.all('session.items').length
+  writeTranscript(f.directory, [
+    ...seedSteps,
+    userStep(first - 1, 'Check part one', at(first)),
+    replyStep(first, 'Part one done.', at(first + 1), { thinking: 'Inspecting part one' }),
+    userStep(first + 1, 'Also check part two', at(first + 2)),
+    replyStep(first + 2, 'Part two done.', at(first + 3), { thinking: 'Inspecting part two' }),
+  ])
+  await until('delayed steer turn handed off without rotation', () => f.node.all('session.items').slice(batchCount)
+    .find((batch) => batch.history === live.history && batch.update === true && batch.items?.some((item) => item.id === livePart2.id)))
+  const settled = await f.node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(settled.history, live.history)
+  assert.equal(settled.items.find((item) => item.id === liveSteer.id)?.queued, true)
+  assert.equal(settled.items.find((item) => item.id === livePart2.id)?.text, 'Part two done.')
+  assert.deepEqual(f.rotations().slice(seedRotations), [])
+})
+
+test('ACP-confirmed interrupted turn hands off when export matches and rotates on real interrupted error divergence', async (t) => {
+  // 1. ACP-confirmed cancel with aligned partial export keeps history without rotating.
   const f1 = await fixture(t)
   writeTranscript(f1.directory, seedSteps)
   await f1.node.peer.call('session.items', { session_id: SESSION })
@@ -507,7 +666,8 @@ test('interrupted turn with thinking and partial text hands off when export matc
   const stop1 = f1.node.peer.call('session.interrupt', { session_id: SESSION })
   await until('cancel received', () => f1.calls().some((c) => c.method === 'session/cancel'))
   f1.update({ end: true, stopReason: 'cancelled' })
-  await stop1
+  const stopRes1 = await stop1
+  assert.equal(stopRes1?.settled, true)
   const live1 = await until('partial reply settled live', async () => {
     const page = await f1.node.peer.call('session.items', { session_id: SESSION })
     return page.items.some((item) => item.text === 'Partial text') ? page : null
@@ -526,7 +686,7 @@ test('interrupted turn with thinking and partial text hands off when export matc
     .find((batch) => batch.history === live1.history && batch.update === true && batch.items?.some((item) => item.id === liveReply1.id)))
   assert.deepEqual(f1.rotations().slice(seedRot1), [])
 
-  // 2. Divergent interrupted export (replaces partial reply with ERROR_MESSAGE) still rotates.
+  // 2. ACP-confirmed cancel where export replaces partial reply with a real interrupted ERROR_MESSAGE rotates.
   const f2 = await fixture(t)
   writeTranscript(f2.directory, seedSteps)
   await f2.node.peer.call('session.items', { session_id: SESSION })
@@ -539,7 +699,8 @@ test('interrupted turn with thinking and partial text hands off when export matc
   const stop2 = f2.node.peer.call('session.interrupt', { session_id: SESSION })
   await until('cancel 2 received', () => f2.calls().some((c) => c.method === 'session/cancel'))
   f2.update({ end: true, stopReason: 'cancelled' })
-  await stop2
+  const stopRes2 = await stop2
+  assert.equal(stopRes2?.settled, true)
   const live2 = await until('partial reply 2 settled live', async () => {
     const page = await f2.node.peer.call('session.items', { session_id: SESSION })
     return page.items.some((item) => item.text === 'Partial text 2') ? page : null
@@ -548,82 +709,223 @@ test('interrupted turn with thinking and partial text hands off when export matc
   writeTranscript(f2.directory, [
     ...seedSteps,
     userStep(2, 'Long answer 2', wholeSecondLater(liveUser2.ts)),
-    { step_index: 3, source: 'MODEL', type: 'ERROR_MESSAGE', status: 'DONE', created_at: wholeSecondLater(live2.items.at(-1).ts), error: 'Request interrupted by user' },
+    { step_index: 3, source: 'MODEL', type: 'ERROR_MESSAGE', status: 'DONE', created_at: wholeSecondLater(live2.items.at(-1).ts), error: 'The stream was interrupted.' },
   ])
-  await until('divergent interrupted export rotates history', async () => {
+  const page2 = await until('divergent interrupted export rotates history', async () => {
     const page = await f2.node.peer.call('session.items', { session_id: SESSION })
     return page.history !== live2.history && page.committed_to_seq === undefined ? page : null
   })
   assert.equal(f2.rotations().slice(seedRot2).length, 1)
+  assert.equal(page2.items.some((item) => item.kind === 'notice' && item.text === '已中断'), true)
+
+  // 3. ACP-confirmed cancel without partial text attaches the interrupted prompt notice and rotates if thinking is dropped.
+  const f3 = await fixture(t)
+  writeTranscript(f3.directory, seedSteps)
+  await f3.node.peer.call('session.items', { session_id: SESSION })
+  const seedRot3 = f3.rotations().length
+  await f3.node.peer.call('session.send', { session_id: SESSION, text: 'Cancel during thought', client_msg_id: 'msg-int-3' })
+  await until('prompt 3 started', () => f3.calls().some((c) => c.method === 'session/prompt'))
+  f3.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Only thought so far' } })
+  await until('thought 3 visible live', async () => {
+    const page = await f3.node.peer.call('session.items', { session_id: SESSION })
+    return page.items.some((item) => item.kind === 'thinking' && item.text === 'Only thought so far')
+  })
+  const stop3 = f3.node.peer.call('session.interrupt', { session_id: SESSION })
+  await until('cancel 3 received', () => f3.calls().some((c) => c.method === 'session/cancel'))
+  f3.update({ end: true, stopReason: 'cancelled' })
+  assert.equal((await stop3)?.settled, true)
+  const live3 = await until('cancelled notice attached live', async () => {
+    const page = await f3.node.peer.call('session.items', { session_id: SESSION })
+    return page.items.some((item) => item.kind === 'notice' && item.text === '已中断') ? page : null
+  })
+  const liveUser3 = live3.items.find((item) => item.text === 'Cancel during thought')
+  writeTranscript(f3.directory, [
+    ...seedSteps,
+    userStep(2, 'Cancel during thought', wholeSecondLater(liveUser3.ts)),
+    { step_index: 3, source: 'MODEL', type: 'ERROR_MESSAGE', status: 'DONE', created_at: wholeSecondLater(live3.items.at(-1).ts), error: 'The stream was interrupted.' },
+  ])
+  const page3 = await until('dropped thinking on interrupted export rotates cleanly', async () => {
+    const page = await f3.node.peer.call('session.items', { session_id: SESSION })
+    return page.history !== live3.history && page.committed_to_seq === undefined ? page : null
+  })
+  assert.equal(f3.rotations().slice(seedRot3).length, 1)
+  assert.equal(page3.items.filter((item) => item.kind === 'notice' && item.text === '已中断').length, 1)
 })
 
-test('autonomous wake keeps thinking and tool calls in one step and rotates only on real wake-step divergence', async (t) => {
-  const f = await fixture(t)
-  writeTranscript(f.directory, seedSteps)
-  await f.node.peer.call('session.items', { session_id: SESSION })
-  const seedRotations = f.rotations().length
+test('autonomous wake aligns wake notice seq on equivalent export (zero rotations) and still rotates on real divergence', async (t) => {
+  async function startWarmedWake(tctx, sysContent, exportExtra) {
+    const f = await fixture(tctx)
+    writeTranscript(f.directory, seedSteps)
+    await f.node.peer.call('session.items', { session_id: SESSION })
 
-  // Drive a wake over ACP without session.send (simulating background completion waking an active worker).
-  await f.node.peer.call('session.send', { session_id: SESSION, text: 'Warm worker' })
-  await until('warm prompt started', () => f.calls().some((c) => c.method === 'session/prompt'))
-  f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Warm reply' } })
-  f.update({ end: true })
-  const warmed = await until('warm turn visible', async () => {
-    const page = await f.node.peer.call('session.items', { session_id: SESSION })
-    return page.items.some((item) => item.text === 'Warm reply') ? page : null
-  })
-  const warmUser = warmed.items.find((item) => item.text === 'Warm worker')
-  const warmReply = warmed.items.find((item) => item.text === 'Warm reply')
-  const warmSteps = [
-    ...seedSteps,
-    userStep(2, 'Warm worker', wholeSecondLater(warmUser.ts)),
-    replyStep(3, 'Warm reply', wholeSecondLater(warmReply.ts)),
-  ]
-  writeTranscript(f.directory, warmSteps)
-  await until('warm turn settled', async () => {
-    const page = await f.node.peer.call('session.items', { session_id: SESSION })
-    return page.committed_to_seq === undefined && page.to_seq === 4 ? page : null
-  })
+    await f.node.peer.call('session.send', { session_id: SESSION, text: 'Warm worker' })
+    await until('warm prompt started', () => f.calls().some((c) => c.method === 'session/prompt'))
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Warm reply' } })
+    f.update({ end: true })
+    const warmed = await until('warm turn visible', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.items.some((item) => item.text === 'Warm reply') ? page : null
+    })
+    const warmUser = warmed.items.find((item) => item.text === 'Warm worker')
+    const warmReply = warmed.items.find((item) => item.text === 'Warm reply')
+    const warmSteps = [
+      ...seedSteps,
+      userStep(2, 'Warm worker', wholeSecondLater(warmUser.ts)),
+      replyStep(3, 'Warm reply', wholeSecondLater(warmReply.ts)),
+    ]
+    writeTranscript(f.directory, warmSteps)
+    await until('warm turn settled', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.committed_to_seq === undefined && page.to_seq === 4 ? page : null
+    })
 
-  // Emit autonomous wake with thinking + tool_call + result + reply.
-  f.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Background task finished' } })
-  f.update({ sessionUpdate: 'tool_call', toolCallId: 'wake-tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/wake' } })
-  f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'wake-tc1', status: 'completed', rawOutput: 'wake data' })
-  f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Wake summary' } })
-  const wakeLive = await until('autonomous wake steps visible live', async () => {
-    const page = await f.node.peer.call('session.items', { session_id: SESSION })
-    return page.items.some((item) => item.kind === 'tool_result' && item.text === 'wake data') ? page : null
-  })
-  const wakeNotice = wakeLive.items.find((item) => item.wake === true)
-  const wakeThought = wakeLive.items.find((item) => item.kind === 'thinking' && item.text === 'Background task finished')
-  const wakeUse = wakeLive.items.find((item) => item.kind === 'tool_use')
-  const wakeResult = wakeLive.items.find((item) => item.kind === 'tool_result' && item.text === 'wake data')
-  assert.ok(wakeNotice && wakeThought && wakeUse && wakeResult)
-  assert.equal(wakeThought.seq, wakeUse.seq, 'autonomous wake merges thinking and tool_use into one step')
-  assert.equal(wakeResult.seq, wakeUse.seq + 1)
+    // Emit autonomous wake with thinking + tool_call + result + reply.
+    f.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Background task finished' } })
+    f.update({ sessionUpdate: 'tool_call', toolCallId: 'wake-tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/wake' } })
+    f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'wake-tc1', status: 'completed', rawOutput: 'wake data' })
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Wake summary' } })
+    const wakeLive = await until('autonomous wake steps visible live', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.items.some((item) => item.kind === 'tool_result' && item.text === 'wake data') ? page : null
+    })
+    const wakeNotice = wakeLive.items.find((item) => item.wake === true)
+    const wakeThought = wakeLive.items.find((item) => item.kind === 'thinking' && item.text === 'Background task finished')
+    const wakeUse = wakeLive.items.find((item) => item.kind === 'tool_use')
+    const wakeResult = wakeLive.items.find((item) => item.kind === 'tool_result' && item.text === 'wake data')
+    assert.ok(wakeNotice && wakeThought && wakeUse && wakeResult)
+    assert.equal(wakeNotice.seq, wakeUse.seq, 'live wake notice seq matches the resumed model step')
+    assert.equal(wakeThought.seq, wakeUse.seq, 'autonomous wake merges thinking and tool_use into one step')
+    assert.equal(wakeResult.seq, wakeUse.seq + 1)
 
-  // Exporting a real SYSTEM_MESSAGE step at the wake slot replaces the synthetic wake notice with a task notice:
-  // real divergence on kind/content must still rotate cleanly when the wake retires.
-  const wakeRotBefore = f.rotations().length
-  writeTranscript(f.directory, [
-    ...warmSteps,
-    { step_index: 4, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: wholeSecondLater(wakeNotice.ts), content: '<SYSTEM_MESSAGE>\n[Message] sender=agy/task-1 content=Task id "agy/task-1" finished with result:\nok\n</SYSTEM_MESSAGE>' },
-    toolStep(5, wholeSecondLater(wakeUse.ts), [viewFile('/tmp/wake')], { thinking: 'Background task finished' }),
-    resultStep(6, 'wake data', wholeSecondLater(wakeResult.ts)),
-    replyStep(7, 'Wake summary', wholeSecondLater(wakeResult.ts)),
-  ])
-  const db = new DatabaseSync(join(f.directory, 'config', 'conversation_summaries.db'))
-  db.exec('CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
-  db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, 0, 0, ?, ?, ?, ?)')
-    .run(RAW, 'CASCADE_RUN_STATUS_IDLE', 8, 'Wake Test', '[]', wholeSecondLater(wakeResult.ts))
-  t.after(() => db.close())
-  const wakeSettled = await until('autonomous wake retired to exported transcript', async () => {
-    const page = await f.node.peer.call('session.items', { session_id: SESSION })
+    const wakeRotBefore = f.rotations().length
+    const batchCount = f.node.all('session.items').length
+    const exported = [
+      ...warmSteps,
+      { step_index: 4, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: wholeSecondLater(wakeNotice.ts), content: sysContent },
+      ...exportExtra({ wakeUse, wakeResult }),
+    ]
+    writeTranscript(f.directory, exported)
+    const db = new DatabaseSync(join(f.directory, 'config', 'conversation_summaries.db'))
+    db.exec('CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+    db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, 0, 0, ?, ?, ?, ?)')
+      .run(RAW, 'CASCADE_RUN_STATUS_IDLE', exported.length, 'Wake Test', '[]', wholeSecondLater(wakeResult.ts))
+    tctx.after(() => db.close())
+    return { f, wakeLive, wakeNotice, wakeThought, wakeUse, wakeResult, wakeRotBefore, batchCount }
+  }
+
+  // 1. Equivalent wake with real SYSTEM_MESSAGE task notice hands off with zero rotations and delivers the task notice.
+  const aligned = await startWarmedWake(
+    t,
+    '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-01-01T00:00:05Z sender=agy/task-1 content=Task id "agy/task-1" finished with result:\nok\n</SYSTEM_MESSAGE>',
+    ({ wakeUse, wakeResult }) => [
+      toolStep(5, wholeSecondLater(wakeUse.ts), [viewFile('/tmp/wake')], { thinking: 'Background task finished' }),
+      resultStep(6, 'wake data', wholeSecondLater(wakeResult.ts)),
+      replyStep(7, 'Wake summary', wholeSecondLater(wakeResult.ts)),
+    ],
+  )
+  const wakeSettled = await until('equivalent wake retired without rotation', async () => {
+    const page = await aligned.f.node.peer.call('session.items', { session_id: SESSION })
     return page.committed_to_seq === undefined && page.items.some((item) => item.text === 'Wake summary') ? page : null
   })
-  assert.notEqual(wakeSettled.history, wakeLive.history)
-  assert.ok(f.rotations().slice(wakeRotBefore).length >= 1)
-  assert.equal(wakeSettled.items.filter((item) => item.kind === 'tool_use').length, 1)
+  assert.equal(wakeSettled.history, aligned.wakeLive.history)
+  assert.deepEqual(aligned.f.rotations().slice(aligned.wakeRotBefore), [])
+  assert.equal(wakeSettled.items.find((item) => item.wake === true)?.id, aligned.wakeNotice.id)
+  assert.equal(wakeSettled.items.find((item) => item.wake === true)?.seq, aligned.wakeNotice.seq)
+  assert.equal(wakeSettled.items.find((item) => item.id === aligned.wakeUse.id)?.kind, 'tool_use')
+  assert.equal(wakeSettled.items.some((item) => item.kind === 'notice' && item.task?.title === 'task-1'), true)
+
+  // 2. Real wake-step divergence (export drops the thinking block from step 5) still rotates history once.
+  const diverged = await startWarmedWake(
+    t,
+    'Background job completed.',
+    ({ wakeUse, wakeResult }) => [
+      toolStep(5, wholeSecondLater(wakeUse.ts), [viewFile('/tmp/wake')]),
+      resultStep(6, 'wake data', wholeSecondLater(wakeResult.ts)),
+      replyStep(7, 'Wake summary', wholeSecondLater(wakeResult.ts)),
+    ],
+  )
+  const divSettled = await until('divergent wake rotated history', async () => {
+    const page = await diverged.f.node.peer.call('session.items', { session_id: SESSION })
+    return page.committed_to_seq === undefined && page.history !== diverged.wakeLive.history ? page : null
+  })
+  assert.equal(diverged.f.rotations().slice(diverged.wakeRotBefore).length, 1)
+  assert.match(diverged.f.rotations().slice(diverged.wakeRotBefore)[0], /field=kind kinds=thinking\/tool_use/)
+  assert.equal(divSettled.items.filter((item) => item.kind === 'tool_use').length, 1)
+})
+
+test('pending unexported overlay does not mask rewritten text, branch rewrites, or tail truncation after settle deadline', async (t) => {
+  async function settlePending(tctx, promptText, liveText) {
+    const f = await fixture(tctx, { exportSettleTimeoutMs: 120, exportPollMs: 20, watchPollMs: 20 })
+    writeTranscript(f.directory, seedSteps)
+    await f.node.peer.call('session.items', { session_id: SESSION })
+    const seedRotations = f.rotations().length
+    await f.node.peer.call('session.send', { session_id: SESSION, text: promptText, client_msg_id: `msg-${promptText}` })
+    await until('prompt started', () => f.calls().some((c) => c.method === 'session/prompt'))
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: liveText } })
+    f.update({ end: true })
+    const live = await until('live reply settled pending export', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.committed_to_seq === 2 && page.items.some((item) => item.text === liveText) ? page : null
+    })
+    const liveUser = live.items.find((item) => item.text === promptText)
+    const liveReply = live.items.find((item) => item.text === liveText)
+    return { f, live, liveUser, liveReply, seedRotations }
+  }
+
+  // 1. Exported reply rewritten to different text rotates once the settle deadline elapses.
+  const c1 = await settlePending(t, 'Rewrite check', 'Original live answer')
+  writeTranscript(c1.f.directory, [
+    ...seedSteps,
+    userStep(2, 'Rewrite check', wholeSecondLater(c1.liveUser.ts)),
+    replyStep(3, 'Different exported answer', wholeSecondLater(c1.liveReply.ts)),
+  ])
+  const p1 = await until('rewritten text releases pending and rotates', async () => {
+    const page = await c1.f.node.peer.call('session.items', { session_id: SESSION })
+    return page.committed_to_seq === undefined && page.history !== c1.live.history ? page : null
+  })
+  assert.equal(p1.items.find((item) => item.role === 'assistant' && item.seq === 4)?.text, 'Different exported answer')
+  assert.equal(c1.f.rotations().slice(c1.seedRotations).length, 1)
+  assert.match(c1.f.rotations().slice(c1.seedRotations)[0], /reason=projected-handoff-divergence field=text/)
+
+  // 2. Branch rewrite with different text releases pending and rotates immediately.
+  const c2 = await settlePending(t, 'Branch check', 'Original live branch answer')
+  writeTranscript(c2.f.directory, [
+    ...seedSteps,
+    userStep(2, 'Branch check', wholeSecondLater(c2.liveUser.ts)),
+    replyStep(3, 'First branch text', wholeSecondLater(c2.liveReply.ts)),
+    replyStep(3, 'Branched replacement text', wholeSecondLater(c2.liveReply.ts)),
+  ])
+  const p2 = await until('branch rewrite releases pending and rotates', async () => {
+    const page = await c2.f.node.peer.call('session.items', { session_id: SESSION })
+    return page.committed_to_seq === undefined && page.history !== c2.live.history ? page : null
+  })
+  assert.equal(p2.items.find((item) => item.role === 'assistant' && item.seq === 4)?.text, 'Branched replacement text')
+  assert.equal(c2.f.rotations().slice(c2.seedRotations).length, 1)
+
+  // 3. Export truncated to USER_INPUT (missing reply) releases pending after settle deadline and rotates.
+  const c3 = await settlePending(t, 'Truncated tail check', 'Missing exported answer')
+  writeTranscript(c3.f.directory, [
+    ...seedSteps,
+    userStep(2, 'Truncated tail check', wholeSecondLater(c3.liveUser.ts)),
+  ])
+  const p3 = await until('truncated tail releases pending and rotates', async () => {
+    const page = await c3.f.node.peer.call('session.items', { session_id: SESSION })
+    return page.committed_to_seq === undefined && page.history !== c3.live.history ? page : null
+  })
+  assert.equal(p3.items.some((item) => item.text === 'Missing exported answer'), false)
+  assert.equal(p3.items.at(-1)?.text, 'Truncated tail check')
+  assert.equal(c3.f.rotations().slice(c3.seedRotations).length, 1)
+  assert.match(c3.f.rotations().slice(c3.seedRotations)[0], /reason=projected-handoff-divergence field=id/)
+
+  // 4. Transcript file truncated back to an earlier prefix (structural rewrite) releases pending immediately and rotates.
+  const c4 = await settlePending(t, 'Prefix truncate check', 'Live reply before rewind')
+  writeTranscript(c4.f.directory, [seedSteps[0]])
+  const p4 = await until('prefix truncation releases pending and rotates', async () => {
+    const page = await c4.f.node.peer.call('session.items', { session_id: SESSION })
+    return page.committed_to_seq === undefined && page.history !== c4.live.history ? page : null
+  })
+  assert.deepEqual(p4.items.map((item) => item.text), ['Seed'])
+  assert.equal(c4.f.rotations().slice(c4.seedRotations).length, 1)
 })
 
 test('checkpoint-served pages and session.item preserve adopted handoff IDs from disk slice and cached baseSteps', async (t) => {
