@@ -378,6 +378,7 @@ internal/builtinext legacy
 internal/bus legacy
 internal/buswire legacy
 internal/cachewarm legacy
+internal/captureswire core-capability domain-neutral quick-capture persistence contract (strong ids/enums, Reader/Writer/Store) split from internal/assistant/captures so the capture component can stop importing internal/db ahead of the Phase-A module move in tracking issue #35361 (preceding store-interface split PR-C1 #35372)
 internal/carrier legacy
 internal/changelogwire legacy
 internal/channel legacy

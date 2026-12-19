@@ -279,7 +279,7 @@ func (c *Component) ProjectQuietUnread(
 		c.PromotedMatcher(canon),
 		c.PinnedMatcher(canon),
 		protectedAssistant,
-	)
+	).WithDelivery(c.deliveryMatcher(canon))
 	folded := fleetinventory.ProjectUnreadQuiet(list, qctx)
 	if !pol.Any() && c.BroadHideAgentIntroducedUnread() {
 		for i := range list {

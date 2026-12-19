@@ -1052,25 +1052,28 @@ func (c *Connector) thingForGroup(ctx context.Context, group *inboxGroup, auth a
 	}
 	ownerAssigned := cardAssignsOwner(latest, auth)
 	oncallSig, oncallCand := c.cardOncallExtract(ctx, latest, auth, title, ownerAssigned)
+	coverage, coverageReason := batchContentCoverage(currentMessages)
 	thing := connectorwire.InboxThing{
-		ReleaseEntity:   release,
-		Thread:          thread,
-		Kind:            kind,
-		Label:           label,
-		Title:           title,
-		Sender:          latest.Sender.Name,
-		Preview:         firstLine(inboxMessageText(latest, lang)),
-		PreviewMedia:    messageImage(latest),
-		Context:         contextFor(currentMessages, history, me),
-		At:              messageTime(latest),
-		Last:            latest.MessageID,
-		ReplyTo:         replyTo(lang, name, group.threadID != "" || group.handoff),
-		CanReply:        latest.MessageID != "",
-		Rules:           c.rules(),
-		Tags:            tags,
-		OwnerAssigned:   ownerAssigned,
-		Oncall:          oncallSig,
-		OncallCandidate: oncallCand,
+		ReleaseEntity:         release,
+		Thread:                thread,
+		Kind:                  kind,
+		Label:                 label,
+		Title:                 title,
+		Sender:                latest.Sender.Name,
+		Preview:               firstLine(inboxMessageText(latest, lang)),
+		PreviewMedia:          messageImage(latest),
+		Context:               contextFor(currentMessages, history, me),
+		ContentCoverage:       coverage,
+		ContentCoverageReason: coverageReason,
+		At:                    messageTime(latest),
+		Last:                  latest.MessageID,
+		ReplyTo:               replyTo(lang, name, group.threadID != "" || group.handoff),
+		CanReply:              latest.MessageID != "",
+		Rules:                 c.rules(),
+		Tags:                  tags,
+		OwnerAssigned:         ownerAssigned,
+		Oncall:                oncallSig,
+		OncallCandidate:       oncallCand,
 	}
 	if release != nil {
 		c.inboxMu.Lock()
@@ -1419,7 +1422,19 @@ func messageLess(a, b adapter.Message) bool {
 }
 
 func messageText(message adapter.Message) string {
-	return cardText(rawText(message.Content))
+	return formats.ExtractMessageText(message.Content)
+}
+
+func batchContentCoverage(messages []adapter.Message) (connectorwire.ContentCoverage, string) {
+	var cov, reason string
+	for _, message := range messages {
+		if message.Deleted {
+			continue
+		}
+		c, r := formats.ExtractMessageCoverage(message.MsgType, message.Content)
+		cov, reason = formats.MergeContentCoverage(cov, reason, c, r)
+	}
+	return connectorwire.ContentCoverage(cov), reason
 }
 
 func inboxMessageText(message adapter.Message, lang i18n.Lang) string {
@@ -1449,65 +1464,8 @@ func inboxMessageText(message adapter.Message, lang i18n.Lang) string {
 	return "[" + i18n.T(lang, key) + "]"
 }
 
-var (
-	cardOpen  = lazyre.New(`<card(?:\s+title="([^"]*)")?\s*>`)
-	cardClose = lazyre.New(`</card>`)
-)
-
-// cardText turns lark-cli's rendering of an interactive card (`<card title="…">body</card>`) into plain text: the
-// title on its own line, then the body, so a bot's card reads "Merge Request Merged" rather than its markup.
-func cardText(s string) string {
-	if !strings.Contains(s, "<card") {
-		return s
-	}
-	s = cardOpen.ReplaceAllString(s, "$1\n")
-	s = cardClose.ReplaceAllString(s, "")
-	lines := strings.Split(s, "\n")
-	out := lines[:0]
-	for _, line := range lines {
-		if line = strings.TrimSpace(line); line != "" {
-			out = append(out, line)
-		}
-	}
-	return strings.Join(out, "\n")
-}
-
-func rawText(raw json.RawMessage) string {
-	if len(raw) == 0 || string(raw) == "null" {
-		return ""
-	}
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		var nested json.RawMessage
-		if json.Unmarshal([]byte(s), &nested) == nil {
-			return rawText(nested)
-		}
-		return s
-	}
-	var value any
-	if json.Unmarshal(raw, &value) != nil {
-		return strings.TrimSpace(string(raw))
-	}
-	var parts []string
-	var walk func(any)
-	walk = func(v any) {
-		switch x := v.(type) {
-		case map[string]any:
-			if text, ok := x["text"].(string); ok && strings.TrimSpace(text) != "" {
-				parts = append(parts, text)
-			}
-			for _, child := range x {
-				walk(child)
-			}
-		case []any:
-			for _, child := range x {
-				walk(child)
-			}
-		}
-	}
-	walk(value)
-	return strings.Join(parts, "\n")
-}
+func cardText(s string) string           { return formats.CardText(s) }
+func rawText(raw json.RawMessage) string { return formats.ExtractMessageText(raw) }
 
 // The marks after a sender that say whom a message @'s, as the tier criteria read them (prompts/inbox/tiers.md): there a
 // Lark group message without them did not @ the owner.

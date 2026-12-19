@@ -1028,7 +1028,7 @@ func answeredCardOf(l i18n.Lang, ix proto.Interaction, v assistantwire.AskView, 
 	if len(asked) > 0 {
 		c.Markdown("<font color='grey'>" + strings.Join(asked, "\n") + "</font>")
 	}
-	c.Markdown("**✓ " + botcard.EscapeMarkdown(how) + "**")
+	c.Markdown(botcard.ClosedOutcomeMarkdown(l, how))
 	// The conversation's page rides on the card as a link, and the button on safeCard's short card, which takes its
 	// place when this one would exceed Feishu's size budget.
 	open, hint := openPage(l, v)

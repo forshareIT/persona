@@ -52,13 +52,6 @@ export type DirectionDragHeaderProps = {
 };
 type DragHeaderProps = DirectionDragHeaderProps;
 
-/** The grip that makes a reorderable pinned direction's whole-header drag discoverable. Decorative on purpose: the
- *  header itself is the drag surface and its ⋯ menu carries labeled Move up / Move down actions for keyboards and
- *  screen readers; styles.css floats this in the indent gutter, hidden until hover/focus on precise pointers. */
-export function DirectionDragGrip() {
-  return <span aria-hidden className="direction-drag-grip"><Icon name="grip" size={12} /></span>;
-}
-
 function reorderDirectionIds(ids: readonly string[], fromId: string, targetId: string, after: boolean): string[] {
   const next = [...ids];
   const fromIndex = next.indexOf(fromId);
@@ -110,7 +103,7 @@ function SidebarDirectionRowInner({ id, row, directionTree, agentSessions, dragH
   const node = useMemo(() => directionTree?.directions.find((d) => d.id === id && !d.secretary), [directionTree, id]);
   if (!node) {
     const content = typeof row === "function" ? row(reserveSlot ? CONVERSATION_SPACER : null) : row;
-    return dragHeaderProps ? <div data-direction-drag-handle={id} {...dragHeaderProps}><DirectionDragGrip />{content}</div> : <>{content}</>;
+    return dragHeaderProps ? <div data-direction-drag-handle={id} {...dragHeaderProps}>{content}</div> : <>{content}</>;
   }
   return <DirectionTasks key={id} id={id} row={row} node={node} agentSessions={agentSessions} dragHeaderProps={dragHeaderProps} reserveSlot={reserveSlot} {...p} />;
 }
@@ -133,7 +126,7 @@ export function SidebarMainChatTasks({ node, isHiddenFiledSession, ...p }: MainC
   return <DirectionTasks key={node.id} id={node.id} name={t("sidebar.main_chat")} node={node} mode="main" isHiddenFiledSession={isHiddenFiledSession} {...p} />;
 }
 
-const CONVERSATION_SLOT = "sidebar-conversation-disclosure flex h-5 shrink-0 items-center justify-center [@media(pointer:coarse)]:h-11";
+const CONVERSATION_SLOT = "sidebar-conversation-disclosure flex h-5 w-3 shrink-0 items-center justify-center [@media(pointer:coarse)]:h-11";
 const CONVERSATION_SPACER = <span aria-hidden data-conversation-slot="spacer" className={cx(CONVERSATION_SLOT, "invisible")} />;
 
 function drawRow(row: Props["row"], leading: React.ReactNode) {
@@ -424,10 +417,9 @@ const DirectionTasksView = memo(function DirectionTasksView({ id, name, row, nod
     e.stopPropagation();
     if (folded === (e.key === "ArrowRight")) toggle();
   };
-  // leading inside the row's highlight container, matching TreeBranch's chevron grammar (size 9, stroke 2.4) with a
-  // 20×20 rounded-chip inner hit target and a 44px touch-hit box on coarse pointers. The label says the
-  // action in words (#6214): a bare glyph alone read as a dead "fork" icon.
-  const chevron = cx("group/chevron touch-hit relative z-20 rounded-chip text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink group-has-[[aria-current=page]]/row:hover:bg-hover", unified ? CONVERSATION_SLOT : "flex size-5 shrink-0 items-center justify-center [@media(pointer:coarse)]:w-7");
+  // Compact 12px disclosure slot at L0 (8..20px, center 14px) with touch-hit extension on coarse pointers;
+  // followed by 4px link padding so direction avatars align strictly at L_tree (24px) and titles at 52px.
+  const chevron = cx("group/chevron touch-hit relative z-20 rounded-chip text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink group-has-[[aria-current=page]]/row:hover:bg-hover", unified ? CONVERSATION_SLOT : "flex h-5 w-3 shrink-0 items-center justify-center [@media(pointer:coarse)]:w-7");
   const foldLabel = folded ? t("sidebar.direction_tasks_expand", { name }) : t("sidebar.direction_tasks_collapse", { name });
   const disclosure = !convPlacement.showDirectionTodos ? null : hasDisclosure ? (
     <button type="button" data-ui-placement={NAV_CONVERSATION_DIRECTION_TODOS} data-conversation-slot={unified ? "disclosure" : undefined} aria-expanded={!folded} aria-controls={unified && !folded ? panelId : undefined} aria-label={foldLabel} title={foldLabel} onClick={toggle} className={chevron}>
@@ -440,10 +432,10 @@ const DirectionTasksView = memo(function DirectionTasksView({ id, name, row, nod
   const header = drawRow(row, disclosure);
   return (
     <div data-direction={id} className="sidebar-direction">
-      {dragHeaderProps ? <div data-direction-drag-handle={id} {...dragHeaderProps}><DirectionDragGrip />{header}</div> : unified ? <div onKeyDown={onKeyDown}>{header}</div> : header}
+      {dragHeaderProps ? <div data-direction-drag-handle={id} {...dragHeaderProps}>{header}</div> : unified ? <div onKeyDown={onKeyDown}>{header}</div> : header}
       {hasDisclosure && (
         <Collapse open={!folded} sidebarFold>
-          <div id={unified ? panelId : undefined} data-ui-placement={NAV_CONVERSATION_DIRECTION_TODOS} data-conversation-children={unified || undefined} className={cx("flex flex-col gap-px", unified ? "sidebar-conversation-children" : "sidebar-indent")} inert={folded || undefined}>
+          <div id={unified ? panelId : undefined} data-ui-placement={NAV_CONVERSATION_DIRECTION_TODOS} data-conversation-children={unified || undefined} data-direction-children={!unified || undefined} className={cx("flex flex-col gap-px", unified ? "sidebar-conversation-children" : "sidebar-direction-children")} inert={folded || undefined}>
             <Suspense fallback={null}>
               <SidebarDirectionContents node={node} mode={mode} agentSessions={agentSessions} showDetailLink={showDetailLink && !folded} showDirectionDetails={convPlacement.showDirectionDetails} isHiddenFiledSession={isHiddenFiledSession} reg={reg} hover={hover} go={go} onNavigate={onNavigate} />
             </Suspense>

@@ -8,6 +8,23 @@ import (
 	"unicode/utf8"
 )
 
+// ContentCoverage describes the worst extracted visibility across the item's new activity batch
+// (`opaque` > `partial` > `full`). Empty means unspecified (for older connectors or unclassified sources).
+type ContentCoverage string
+
+// Coverage levels for extracted message content.
+const (
+	ContentCoverageUnknown ContentCoverage = ""
+	ContentCoverageFull    ContentCoverage = "full"
+	ContentCoveragePartial ContentCoverage = "partial"
+	ContentCoverageOpaque  ContentCoverage = "opaque"
+)
+
+// Known reports whether c is one of the classified coverage levels ("" is unspecified).
+func (c ContentCoverage) Known() bool {
+	return c == ContentCoverageFull || c == ContentCoveragePartial || c == ContentCoverageOpaque
+}
+
 // Tier is the inbox's tier a connector's rules decide for a thing (InboxThing.Tier).
 type Tier string
 
@@ -85,7 +102,14 @@ type InboxThing struct {
 	// Preview. Preview stays what the Inbox row shows. Optional: an older hub ignores it.
 	LastText  string `json:"last_text,omitempty"`
 	Mentioned bool   `json:"mentioned,omitempty"`
-	Context   string `json:"context,omitempty"` // the thread as text, for triage, drafting and the AI twin
+	// Context is the thread as text, for triage, drafting and the AI twin.
+	Context string `json:"context,omitempty"` // the thread as text, for triage, drafting and the AI twin
+	// ContentCoverage classifies the worst extracted visibility across the item's new activity batch
+	// (opaque > partial > full; empty means unspecified).
+	ContentCoverage ContentCoverage `json:"content_coverage,omitempty"`
+	// ContentCoverageReason gives a short machine code when ContentCoverage is partial or opaque
+	// (for example card_title_only, card_truncated, card_partial_blocks, card_opaque, media_only).
+	ContentCoverageReason string `json:"content_coverage_reason,omitempty"`
 	// At is when the newest move happened; Last marks it, and a different Last adds to the open item.
 	At   time.Time `json:"at,omitempty"`
 	Last string    `json:"last,omitempty"`

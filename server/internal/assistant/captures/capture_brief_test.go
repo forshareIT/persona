@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/infotag"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/captureswire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -16,16 +17,16 @@ import (
 // briefStore keeps captures and their categories, as the store does for the briefing's reads.
 type briefStore struct {
 	platform.Store
-	caps []db.Capture
+	caps []captureswire.Capture
 	tags map[string][]db.InfoCategory
 }
 
-func (st *briefStore) InsertCapture(context.Context, db.Capture) (db.Capture, bool, error) {
+func (st *briefStore) InsertCapture(context.Context, captureswire.Capture) (captureswire.Capture, bool, error) {
 	panic("not read by the briefing")
 }
 
-func (st *briefStore) Captures(_ context.Context, f db.CaptureFilter) ([]db.Capture, error) {
-	var out []db.Capture
+func (st *briefStore) Captures(_ context.Context, f captureswire.Filter) ([]captureswire.Capture, error) {
+	var out []captureswire.Capture
 	for _, c := range st.caps {
 		if slices.Contains(f.Statuses, c.Status) && !c.UpdatedAt.Before(f.UpdatedSince) {
 			out = append(out, c)
@@ -34,11 +35,11 @@ func (st *briefStore) Captures(_ context.Context, f db.CaptureFilter) ([]db.Capt
 	return out, nil
 }
 
-func (st *briefStore) CapturesToSort(context.Context, int, int) ([]db.Capture, error) {
+func (st *briefStore) CapturesToSort(context.Context, int, int) ([]captureswire.Capture, error) {
 	panic("not read by the briefing")
 }
 
-func (st *briefStore) SetCaptureResult(context.Context, string, string, []byte, []byte, string, bool) (bool, error) {
+func (st *briefStore) SetCaptureResult(context.Context, captureswire.CaptureID, assistantwire.CaptureStatus, []byte, []byte, string, bool) (bool, error) {
 	panic("not written by the briefing")
 }
 
@@ -88,13 +89,13 @@ func (t titledTrack) Title() string { return t.title }
 func TestBriefLinesNameTheTrackOrItsSlug(t *testing.T) {
 	ctx := context.Background()
 	since := time.Now().Add(-time.Hour)
-	filed := func(id, track, title string) db.Capture {
-		return db.Capture{ID: id, Status: string(assistantwire.CaptureFiled), UpdatedAt: time.Now(),
+	filed := func(id, track, title string) captureswire.Capture {
+		return captureswire.Capture{ID: captureswire.CaptureID(id), Status: assistantwire.CaptureFiled, UpdatedAt: time.Now(),
 			Sort: []byte(`{"title":"` + title + `"}`), FiledTo: []byte(`{"kind":"space_file","track":"` + track + `","ref":"inbox/x.md"}`)}
 	}
 	none := []db.InfoCategory{{Category: infotag.NoneTagged}} // tagged with none
-	st := &briefStore{caps: []db.Capture{
-		{ID: "cap_new", Status: string(assistantwire.CaptureNew), UpdatedAt: time.Now()},
+	st := &briefStore{caps: []captureswire.Capture{
+		{ID: captureswire.CaptureID("cap_new"), Status: assistantwire.CaptureNew, UpdatedAt: time.Now()},
 		filed("cap_plain", "qa-plain", "Reading list"),
 		filed("cap_gone", "qa-gone", "Old note"),
 		filed("cap_money", "qa-plain", "Budget"),

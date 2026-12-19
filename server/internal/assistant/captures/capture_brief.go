@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/captureswire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -21,17 +21,18 @@ const captureBriefRows = 5
 // BriefLines are the briefing's quick-capture lines in l, for a run whose window began at since; none when there is
 // nothing to say (or no store keeps captures).
 func (s *Component) BriefLines(ctx context.Context, l i18n.Lang, since time.Time) []string {
-	st, ok := s.host.Store().(captureReader)
+	st, ok := s.host.Store().(captureswire.Reader)
 	if !ok {
 		return nil
 	}
-	waiting, err := st.Captures(ctx, db.CaptureFilter{Statuses: captureStrings(assistantwire.CaptureNew, assistantwire.CaptureSorted,
-		assistantwire.CaptureFailed), Limit: captureListMax})
+	waiting, err := st.Captures(ctx, captureswire.Filter{Statuses: []assistantwire.CaptureStatus{
+		assistantwire.CaptureNew, assistantwire.CaptureSorted, assistantwire.CaptureFailed}, Limit: captureListMax})
 	if err != nil {
 		s.host.Logf("captures: briefing: %v", err)
 		return nil
 	}
-	filed, err := st.Captures(ctx, db.CaptureFilter{Statuses: captureStrings(assistantwire.CaptureFiled), UpdatedSince: since, Limit: captureListMax})
+	filed, err := st.Captures(ctx, captureswire.Filter{Statuses: []assistantwire.CaptureStatus{assistantwire.CaptureFiled},
+		UpdatedSince: since, Limit: captureListMax})
 	if err != nil {
 		s.host.Logf("captures: briefing: %v", err)
 		return nil
@@ -43,7 +44,7 @@ func (s *Component) BriefLines(ctx context.Context, l i18n.Lang, since time.Time
 	cats := s.captureCategories(ctx, filed)
 	sensitive, shown, more := 0, 0, 0
 	for _, c := range filed {
-		cc := cats[c.ID]
+		cc := cats[string(c.ID)]
 		if cc.sensitive() {
 			sensitive++
 			continue

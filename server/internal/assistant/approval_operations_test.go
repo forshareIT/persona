@@ -5,6 +5,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -42,8 +43,8 @@ func TestClarifiedApprovalRejectsStaleSetting(t *testing.T) {
 	// prepared. Rebuilding now yields no change, so the old apply must not run.
 	setSettings(t, ft.s, func(v *Settings) { off := false; v.MainTasksQuiet = &off })
 	allow := true
-	if err := ft.s.resolve(cards[0].ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
+	if err := ft.s.resolve(cards[0].ID, proto.Resolution{Allow: &allow}); !errors.Is(err, errNotPending) {
+		t.Fatalf("stale resolve err = %v, want errNotPending", err)
 	}
 	result := waitApprovalResult(t, ft, cards[0].ID)
 	if !strings.Contains(result, "stale and cancelled") || !strings.Contains(result, "fresh approval") {
@@ -88,8 +89,8 @@ func TestClarifiedModelTierApprovalKeepsOriginalRevisionGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	allow := true
-	if err := ft.s.resolve(cards[0].ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
+	if err := ft.s.resolve(cards[0].ID, proto.Resolution{Allow: &allow}); !errors.Is(err, errNotPending) {
+		t.Fatalf("stale resolve err = %v, want errNotPending", err)
 	}
 	result := waitApprovalResult(t, ft, cards[0].ID)
 	if !strings.Contains(result, "stale and cancelled") || !strings.Contains(result, "changed after the card") {
@@ -131,8 +132,8 @@ func TestRepositoryAddRechecksDuplicateAfterClarification(t *testing.T) {
 		t.Fatalf("external checks = %d", *checks)
 	}
 	allow := true
-	if err := s.resolve(card.ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
+	if err := s.resolve(card.ID, proto.Resolution{Allow: &allow}); !errors.Is(err, errNotPending) {
+		t.Fatalf("stale repository resolve err = %v, want errNotPending", err)
 	}
 	doc, err := s.repositoryDocument(context.Background())
 	if err != nil || len(doc.Repositories) != 1 {

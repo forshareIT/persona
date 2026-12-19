@@ -51,22 +51,39 @@ func TestAgeHoursFloorAndRound(t *testing.T) {
 func TestEntryForSignalRouting(t *testing.T) {
 	now := fixedNow()
 	idle := now.Add(-8 * time.Hour)
-	// Non-terminal health wake renders the health wording and is valid.
-	e, ok, retry := EntryForSignal("English", "s", "S", "t", "T", ReasonLongPark, 0, idle, false, "done", nil, "u", false, now)
-	if !ok || retry || !strings.Contains(e.CoveredByDone, "parked without progress") {
+	// Non-terminal health wake renders the health wording and is valid (legacy signal,
+	// empty stored episode key: the live stall gate still fires on the old baseline).
+	e, ok, retry := EntryForSignal("English", "s", "S", "t", "T", ReasonNoProgress, 0, "", idle, time.Time{}, false, false, "done", nil, "u", false, now)
+	if !ok || retry || !strings.Contains(e.CoveredByDone, "without recorded progress") {
 		t.Fatalf("health routing ok=%v retry=%v text=%q", ok, retry, e.CoveredByDone)
 	}
 	// A stale health wake whose target just turned terminal is dropped (terminal look-back owns it).
-	if _, ok, _ := EntryForSignal("English", "s", "S", "t", "T", ReasonNoProgress, 8, idle, true, "done", nil, "u", false, now); ok {
+	if _, ok, _ := EntryForSignal("English", "s", "S", "t", "T", ReasonNoProgress, 8, "", idle, time.Time{}, false, true, "done", nil, "u", false, now); ok {
 		t.Fatal("health entry after terminal transition must be dropped")
 	}
 	// Terminal wake while target still open is a transient retry, not a render.
-	if _, ok, retry := EntryForSignal("English", "s", "S", "t", "T", "", 0, idle, false, "done", nil, "u", false, now); ok || !retry {
+	if _, ok, retry := EntryForSignal("English", "s", "S", "t", "T", "", 0, "", idle, time.Time{}, false, false, "done", nil, "u", false, now); ok || !retry {
 		t.Fatalf("terminal wake before terminal state must retry, ok=%v retry=%v", ok, retry)
 	}
 	// Terminal wake once terminal renders the done wording.
-	e, ok, retry = EntryForSignal("English", "s", "S", "t", "T", "", 0, idle, true, "cancelled", nil, "u", false, now)
+	e, ok, retry = EntryForSignal("English", "s", "S", "t", "T", "", 0, "", idle, time.Time{}, false, true, "cancelled", nil, "u", false, now)
 	if !ok || retry || !strings.Contains(e.CoveredByDone, "been cancelled") {
 		t.Fatalf("terminal routing ok=%v retry=%v text=%q", ok, retry, e.CoveredByDone)
+	}
+}
+
+func TestEntryForSignalEpisodeRevalidation(t *testing.T) {
+	now := fixedNow()
+	episode := now.Add(-6 * time.Hour)
+	// Same episode as the persisted key renders and recomputes age.
+	e, ok, _ := EntryForSignal("English", "s", "S", "t", "T", ReasonLongPark, 5, EpisodeKey(episode),
+		now.Add(-10*time.Hour), episode, true, false, "done", nil, "u", false, now)
+	if !ok || !strings.Contains(e.CoveredByDone, "parked without progress") {
+		t.Fatalf("same-episode health should render, ok=%v text=%q", ok, e.CoveredByDone)
+	}
+	// The episode changed to a fresh re-park: the old advisory is dropped.
+	if _, ok, _ := EntryForSignal("English", "s", "S", "t", "T", ReasonLongPark, 7, EpisodeKey(now.Add(-8*time.Hour)),
+		now.Add(-20*time.Minute), now.Add(-30*time.Minute), true, false, "done", nil, "u", false, now); ok {
+		t.Fatal("health entry for a changed episode must be dropped")
 	}
 }

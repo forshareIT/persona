@@ -137,11 +137,6 @@ func (s *Service) persistCoveredBy(ctx context.Context, sourceID, targetID strin
 	return nil
 }
 
-// clearCoveredBy removes a stale edge when a review explicitly registers an empty cover? The tool has no clear
-// argument in the first slice; reopening a covered source keeps the edge for the look-back history. Reserved for the
-// settings/UI path.
-var _ = sort.Strings
-
 // coveredBySources returns open-or-closed source tasks whose covered_by names targetID.
 func (s *Service) coveredBySources(targetID string) []Todo {
 	targetID = strings.TrimSpace(targetID)
@@ -215,6 +210,17 @@ type coveredByDoneSignal struct {
 	HealthHours  int    `json:"health_hours,omitempty"`
 }
 
+func coveredByParkChainStart(t Todo) (time.Time, bool) {
+	if t.Supervision == nil || t.Supervision.parking() == nil {
+		return time.Time{}, false
+	}
+	steps := make([]watchstall.ParkStep, len(t.Supervision.Reviews))
+	for i, r := range t.Supervision.Reviews {
+		steps[i] = watchstall.NewParkStep(r.At, r.Verdict == reviewParked)
+	}
+	return watchstall.ContinuousParkStart(steps), true
+}
+
 // evaluateCoveredByHealthForTarget is the F4 periodic backstop: a long non-terminal stall owes one durable health revisit per episode; terminal stays with evaluateCoveredByForTarget.
 func (s *Service) evaluateCoveredByHealthForTarget(ctx context.Context, targetID string, now time.Time) {
 	if s == nil || targetID == "" || s.ensureTodosLoaded(ctx) != nil {
@@ -228,19 +234,12 @@ func (s *Service) evaluateCoveredByHealthForTarget(ctx context.Context, targetID
 	if len(sources) == 0 {
 		return
 	}
-	var parkAt time.Time
-	if target.Supervision.parking() != nil {
-		steps := make([]watchstall.ParkStep, len(target.Supervision.Reviews))
-		for i, rv := range target.Supervision.Reviews {
-			steps[i] = watchstall.NewParkStep(rv.At, rv.Verdict == reviewParked)
-		}
-		parkAt = watchstall.ContinuousParkStart(steps)
-	}
+	parkAt, parked := coveredByParkChainStart(target)
 	ids := make([]string, len(sources))
 	for i, src := range sources {
 		ids[i] = src.ID
 	}
-	plans := watchstall.PlansForSources(targetID, staleTodoBaseline(target), parkAt, now, !parkAt.IsZero(), false, ids,
+	plans := watchstall.PlansForSources(targetID, staleTodoBaseline(target), parkAt, now, parked, false, ids,
 		func(key string) bool {
 			recorded, err := s.coveredByWakeRecorded(ctx, "", key)
 			if err != nil {
@@ -251,7 +250,7 @@ func (s *Service) evaluateCoveredByHealthForTarget(ctx context.Context, targetID
 		}, watchstall.DefaultHealthAfter)
 	for _, p := range plans {
 		src, ok := s.todoNow(p.SourceID())
-		if !ok || src.DoneAt != nil {
+		if !ok || watchstall.SourceGone(src.DoneAt != nil, src.failedStart()) {
 			continue
 		}
 		g := superviseSignal{Todo: src.ID, Kind: sigCoveredByDone, Key: p.Key(), To: s.coveredByLookbackRecipient(ctx, src),
@@ -264,11 +263,9 @@ func (s *Service) evaluateCoveredByHealthForTarget(ctx context.Context, targetID
 	}
 }
 
-// coveredByLookbackRecipient resolves the registering conversation through the pure component rule.
 func (s *Service) coveredByLookbackRecipient(ctx context.Context, src Todo) string {
 	cfg := s.settings(ctx)
-	sup := supervisorOf(src)
-	return watchstall.Recipient(sup, src.Origin, cfg.BackgroundSupervisor, cfg.Main, s.isLeaderRef(sup))
+	return watchstall.Recipient(supervisorOf(src), src.Origin, cfg.BackgroundSupervisor, cfg.Main, s.isLeaderRef(supervisorOf(src)))
 }
 
 // ---- durable idempotency markers (same KV pattern as parent closeout) ----
@@ -344,7 +341,7 @@ func (s *Service) sweepCoveredByLookbacks(ctx context.Context) {
 // coveredByDoneDigestEntry builds the covered_by family entry; the component classifies terminal vs health.
 func (s *Service) coveredByDoneDigestEntry(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool, bool) {
 	src, ok := s.todoNow(g.Todo)
-	if !ok || src.DoneAt != nil {
+	if !ok || watchstall.SourceGone(src.DoneAt != nil, src.failedStart()) {
 		return prompts.SuperviseEntry{}, false, false
 	}
 	targetID, healthReason, healthHours := "", "", 0
@@ -367,8 +364,9 @@ func (s *Service) coveredByDoneDigestEntry(ctx context.Context, g superviseSigna
 		doneWhen = src.Supervision.DoneWhen
 	}
 	now := time.Now().UTC()
+	parkAt, parked := coveredByParkChainStart(target)
 	e, ok, retry := watchstall.EntryForSignal(lang, src.ID, src.Title, target.ID, target.Title,
-		healthReason, healthHours, staleTodoBaseline(target),
+		healthReason, healthHours, watchstall.EpisodeFromMarkerKey(g.Key), staleTodoBaseline(target), parkAt, parked,
 		target.DoneAt != nil || target.Cancelled() || target.StartError != "",
 		watchstall.TerminalOutcome(target.Cancelled(), target.StartError != ""),
 		doneWhen, todoLink(web, src.ID), src.Quiet, now)

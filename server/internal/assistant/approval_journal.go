@@ -930,12 +930,12 @@ func (s *Service) finishRecoveredApproval(entry approvaldurable.JournalEntry) er
 	}
 	if p.prepared != nil {
 		s.fleet.mu.Unlock()
-		if !s.endPreparedIfBy(p, historyStatus, text, nil, by) {
+		if !s.endPreparedIfBy(p, historyStatus, "", text, nil, by) {
 			return fmt.Errorf("interaction %s has an owner claim still finalizing", id)
 		}
 	} else {
 		a := &preparedApproval{terminal: true, clarified: true, result: r,
-			outcome: approvalops.Outcome{Text: text}, reportStatus: journalStatus}
+			outcome: approvalops.Outcome{Text: text}, reportStatus: journalStatus, finalStatus: historyStatus}
 		p.prepared, p.claimed, p.resolution = a, true, &r
 		p.endedBy = by
 		p.expired = historyStatus == "expired"

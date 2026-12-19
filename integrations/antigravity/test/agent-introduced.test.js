@@ -1,13 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { startFakeNode, until as waitUntil } from "../../runtime-sdk/testing/fake-node.js";
 import { createAgyRuntime } from "../lib/runtime.js";
-import { createSummaryStateStore, isAgentIntroducedHead, summaryMetaOf } from "../lib/summary-db.js";
+import { createSummaryStateStore, isAgentIntroducedHead, isScheduledHead, summaryMetaOf } from "../lib/summary-db.js";
+
+test("the scheduler fallback only accepts a structured first explicit request", () => {
+  const header = "[SCHEDULED_JOB] id=sample-4 stage=test batch=2";
+  const content = "<USER_REQUEST>\n" + header + "\n</USER_REQUEST>";
+  const first = { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content };
+  assert.equal(isScheduledHead(first), true);
+  for (const change of [
+    { step_index: 1 }, { step_index: undefined }, { source: "SYSTEM" }, { type: "SYSTEM_MESSAGE" },
+    { content: header }, { content: "Example:\n" + content }, { content: "<USER_REQUEST>\n" + content },
+    { content: content.replace(header, "Quoted:\n" + header) }, { content: content.replace(" batch=2", "") },
+  ]) assert.equal(isScheduledHead({ ...first, ...change }), false);
+});
 
 test("isAgentIntroducedHead and summary-db hierarchy columns with legacy fallback", () => {
   assert.equal(isAgentIntroducedHead([{ type: "USER_INPUT", source: "USER_EXPLICIT", content: "hi" }]), false);
@@ -57,6 +69,9 @@ test("agy built-in subagents in assistant dir emit is_subagent+parent_session_id
   const codingParentId = "11111111-2222-4333-8444-555555555551";
   const codingSubId = "11111111-2222-4333-8444-555555555552";
   const scheduledId = "11111111-2222-4333-8444-555555555553";
+  const renamedId = "11111111-2222-4333-8444-555555555554";
+  const request = "<USER_REQUEST>\n[LOOP_TASK] id=sample-27 stage=check run=3\nCheck the queue.\n</USER_REQUEST>";
+  const first = { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: request, created_at: iso };
 
   const writeTranscript = (id, steps, mtime = now) => {
     const logs = join(agyDir, "brain", id, ".system_generated", "logs");
@@ -103,6 +118,10 @@ test("agy built-in subagents in assistant dir emit is_subagent+parent_session_id
     { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: "Run inventory", created_at: iso },
     { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", content: "Inventory complete.", created_at: iso },
   ]);
+  writeTranscript(renamedId, [
+    first,
+    { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", content: "Queue checked.", created_at: iso },
+  ]);
   writeTranscript(codingParentId, [
     { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: "Fix bug", created_at: iso },
     { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", content: "Fixed.", created_at: iso },
@@ -130,9 +149,11 @@ test("agy built-in subagents in assistant dir emit is_subagent+parent_session_id
   ins.run(codingParentId, "CASCADE_RUN_STATUS_IDLE", 0, 0, 2, "Fix bug", repoUri, iso, "", 0, "");
   ins.run(codingSubId, "CASCADE_RUN_STATUS_IDLE", 0, 0, 2, "", repoUri, iso, codingParentId, 1, "research");
   ins.run(scheduledId, "CASCADE_RUN_STATUS_IDLE", 0, 0, 2, "Inventory", repoUri, iso, "", 0, "");
+  ins.run(renamedId, "CASCADE_RUN_STATUS_IDLE", 0, 0, 2, "Queue inspection", repoUri, iso, "", 0, "");
   db.exec("ALTER TABLE conversation_summaries ADD COLUMN preview TEXT");
   db.exec("ALTER TABLE conversation_summaries ADD COLUMN last_user_input_step_index INTEGER DEFAULT -1");
   db.prepare("UPDATE conversation_summaries SET last_user_input_step_index = 4 WHERE conversation_id = ?").run(codingSubId);
+  db.prepare("UPDATE conversation_summaries SET preview = title WHERE conversation_id = ?").run(renamedId);
   db.prepare("UPDATE conversation_summaries SET preview = ? WHERE conversation_id IN (?, ?, ?)")
     .run("[CRON_JOB] id=example-42 phase=scan round=2", parentId, codingParentId, scheduledId);
   db.close();
@@ -145,8 +166,8 @@ test("agy built-in subagents in assistant dir emit is_subagent+parent_session_id
   t.after(async () => { await runtime.stop(); });
   runtime.start();
   await node.ready;
-  // 6 rows expected: oldSubImgId (30d old, not pinned) is pruned; legacyAsstId (30d old, pinned as assistant) stays.
-  await waitUntil("sessions published", () => (node.last("runtime.sessions")?.sessions?.length ?? 0) === 6);
+  // 7 rows expected: oldSubImgId (30d old, not pinned) is pruned; legacyAsstId (30d old, pinned as assistant) stays.
+  await waitUntil("sessions published", () => (node.last("runtime.sessions")?.sessions?.length ?? 0) === 7);
 
   const liveById = Object.fromEntries(node.last("runtime.sessions").sessions.map((r) => [r.session_id, r]));
 
@@ -168,6 +189,8 @@ test("agy built-in subagents in assistant dir emit is_subagent+parent_session_id
   assert.equal(scheduled.agent_introduced, undefined);
   assert.equal(scheduled.scheduled_run, true, "scheduler evidence must reach the Node before ownership is restored");
   assert.equal(scheduled.runtime_followup, undefined);
+  assert.equal(liveById["agy2-" + renamedId].scheduled_run, true, "a replaced preview keeps the original scheduling header");
+  assert.ok(!JSON.stringify(liveById).includes("sample-27"));
   assert.equal(liveById["agy2-" + codingSubId].runtime_followup, true);
   assert.equal(liveById["agy2-" + codingParentId].runtime_followup, true, "later input overrides a stale native index");
   assert.equal(liveById["agy2-" + codingParentId].scheduled_run, undefined, "a later explicit input vetoes scheduling");
@@ -205,6 +228,21 @@ test("agy built-in subagents in assistant dir emit is_subagent+parent_session_id
   assert.equal(histById["agy2-" + codingSubId]?.assistant, undefined);
   assert.equal(histById["agy2-" + codingSubId]?.agent_introduced, true);
   assert.equal(histById["agy2-" + codingSubId]?.is_subagent, true);
+
+  // Exercise an unchanged cached listing and an appended input with a stale native index.
+  const session_id = "agy2-" + renamedId;
+  const refresh = async (title) => {
+    const before = node.all("runtime.sessions").length;
+    await node.peer.call("session.rename", { session_id, title });
+    await waitUntil("listing refreshed", () => node.all("runtime.sessions").length > before);
+    return node.last("runtime.sessions").sessions.find((row) => row.session_id === session_id);
+  };
+  assert.equal((await refresh("Queue status")).scheduled_run, true);
+  const logs = join(agyDir, "brain", renamedId, ".system_generated", "logs");
+  appendFileSync(join(logs, "transcript.jsonl"), JSON.stringify({ ...first, step_index: 2, content: "One more question." }) + "\n");
+  const resumed = await refresh("Queue follow-up");
+  assert.equal(resumed.runtime_followup, true);
+  assert.equal(resumed.scheduled_run, undefined);
   assert.equal(histById["agy2-" + codingSubId]?.parent_session_id, "agy2-" + codingParentId);
 });
 

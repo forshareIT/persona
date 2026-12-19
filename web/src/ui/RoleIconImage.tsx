@@ -1,5 +1,5 @@
 import type { TodoAgent } from "../lib/todos";
-import type { Session } from "../lib/types";
+import type { Session, StatusMarkState } from "../lib/types";
 import { t } from "../i18n";
 import {
   normalizeRoleSlot,
@@ -9,6 +9,8 @@ import {
   type RoleIconSlot,
 } from "../lib/role-icons";
 import { cx } from "./atoms";
+import { Icon } from "./icons";
+import { PersonaProgressOrbit, StatusMark } from "./StatusMark";
 
 const ROLE_SLOT_LABEL_KEY: Record<RoleIconSlot, Parameters<typeof t>[0]> = {
   main_chat: "settings-labs.rpg_role_wizard",
@@ -24,25 +26,40 @@ export function rpgRoleLabel(role: RoleIconId): string {
   return t(ROLE_SLOT_LABEL_KEY[normalizeRoleSlot(role)]);
 }
 
+export interface RpgRoleStatusBadge {
+  result?: boolean;
+  state?: StatusMarkState;
+  awaiting?: boolean;
+  finished?: boolean;
+  waiting?: boolean;
+}
+
 export function RpgRoleIcon({
   role,
   size = 16,
   className,
   title,
   decorative = false,
+  slot: framed = false,
+  orbit = false,
+  status,
 }: {
   role: RoleIconId;
   size?: number;
   className?: string;
   title?: string;
   decorative?: boolean;
+  /** Wrap in a 20×20 centered slot with optional concentric working orbit and compact corner status badge. */
+  slot?: boolean;
+  orbit?: boolean;
+  status?: RpgRoleStatusBadge;
 }) {
-  const slot = normalizeRoleSlot(role);
-  const rpgRole = SLOT_TO_RPG_ROLE[slot];
-  const src = useRoleIconSrc(slot);
-  const label = title ?? rpgRoleLabel(slot);
+  const roleSlot = normalizeRoleSlot(role);
+  const rpgRole = SLOT_TO_RPG_ROLE[roleSlot];
+  const src = useRoleIconSrc(roleSlot);
+  const label = title ?? rpgRoleLabel(roleSlot);
   const framePadding = size <= 16 || size >= 24 ? "p-[1px]" : "p-[1.5px]";
-  return (
+  const img = (
     <img
       src={src}
       width={size}
@@ -53,7 +70,7 @@ export function RpgRoleIcon({
       decoding="async"
       draggable={false}
       data-rpg-role={rpgRole}
-      data-role-slot={slot}
+      data-role-slot={roleSlot}
       style={{ width: size, height: size, imageRendering: "auto" }}
       className={cx(
         "box-border inline-block shrink-0 select-none rounded-tile bg-ink/[0.03] object-contain dark:bg-ink/[0.07] dark:ring-1 dark:ring-inset dark:ring-line/70",
@@ -61,6 +78,25 @@ export function RpgRoleIcon({
         className,
       )}
     />
+  );
+  if (!framed && !orbit && !status) return img;
+  const resultLabel = status?.result ? t("sidebar.unseen_result") : "";
+  return (
+    <span className="relative inline-flex size-5 shrink-0 items-center justify-center">
+      {img}
+      {orbit && <PersonaProgressOrbit shape="tile" size={size <= 18 ? 22 : 24} />}
+      {status?.result ? (
+        <span className="absolute -bottom-0.5 -right-0.5 flex rounded-full bg-canvas p-px">
+          <span data-unseen-result="" role="img" aria-label={resultLabel} title={resultLabel} className="inline-flex shrink-0 text-[var(--status-unread)]">
+            <Icon name="check" size={11} stroke={2.4} />
+          </span>
+        </span>
+      ) : status?.state ? (
+        <span className="absolute -bottom-0.5 -right-0.5 flex rounded-full bg-canvas p-px">
+          <StatusMark state={status.state} size="sm" awaiting={status.awaiting} finished={status.finished} waiting={status.waiting} />
+        </span>
+      ) : null}
+    </span>
   );
 }
 

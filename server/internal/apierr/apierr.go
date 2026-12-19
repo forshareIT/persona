@@ -215,6 +215,8 @@ func Body(status int, code string, err error) map[string]any {
 		body["retryable"], body["delivered"] = false, "none"
 	case "invalid_token", "forbidden", "bad_request", "not_found", "method_not_allowed", "gone":
 		body["retryable"] = false
+	case "approval_stale", "approval_not_applied", "approval_cancelled":
+		body["retryable"], body["delivered"] = false, "none"
 	case "input_draft", "dialog_open", "prompt_changed":
 		body["retryable"], body["delivered"] = false, "none"
 	case "node_reconnecting":

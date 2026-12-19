@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
@@ -654,6 +655,13 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 			it.SuggestSeq = max(it.SuggestSeq, 1)
 		}
 		resolvedLinks := inboxcontext.ResolveSuggestionLinks(in.Links, in.Artifacts, in.Text, in.Note)
+		if in.Kind == SuggestReply && !in.Handback {
+			ownerInstr := inboxItemOwnerInstruction(it, from)
+			if dg, hText, hNote, hLinks, cov, reason, n := cardpolicy.EvaluateInboxReplyGrounding(b.userLang(), it.Connector, it.Title, it.Preview, it.Context, in.Text, ownerInstr, nil); dg {
+				s.logf("inbox: grounding_downgrade item=%s coverage=%s reason=%s ungrounded=%d", it.ID, cov, reason, n)
+				in.Handback, in.Text, in.Note, in.Mentions, resolvedLinks = true, hText, hNote, nil, hLinks
+			}
+		}
 		g := &InboxSuggestion{Version: it.SuggestSeq + 1, Kind: in.Kind, Text: in.Text, Note: clip(strings.TrimSpace(in.Note), 600),
 			Handback: in.Handback, Due: in.Due, Mentions: slices.Clone(in.Mentions), Changes: in.Changes, Links: resolvedLinks, At: now, Cwd: strings.TrimSpace(in.Cwd), Conversation: from,
 			ReplyPolicy: cloneReplyPolicySnapshot(policySnap), ReplyInstruction: instructionID}
@@ -919,4 +927,20 @@ func guardInboxAgentCwd(ctx context.Context, s *Service, sessionID, machine, raw
 
 func activeReplyMentions(text string, mentions []InboxMention) []InboxMention {
 	return outboundtext.ActiveReplyMentions(text, mentions)
+}
+
+func inboxItemOwnerInstruction(it *InboxItem, from *SessionRef) string {
+	instr, fm, fs := "", "", ""
+	if it.ReplyInstruction != nil {
+		instr = it.ReplyInstruction.Detail
+	}
+	if from != nil {
+		fm, fs = from.MachineID, from.SessionID
+	}
+	return inboxreconcile.OwnerReplyInstruction(it.Chain, instr, fm, fs, func(e InboxChainEntry) (string, string, string, string, string, string) {
+		if e.Link != nil {
+			return e.Kind, e.Via, e.Detail, e.Link.Type, e.Link.MachineID, e.Link.SessionID
+		}
+		return e.Kind, e.Via, e.Detail, "", "", ""
+	})
 }

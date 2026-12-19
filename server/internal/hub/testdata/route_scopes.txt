@@ -1247,6 +1247,7 @@ agents.control       POST /api/v1/sessions/{mid}/{sid}/seen
 -                    POST /api/v1/sessions/{mid}/{sid}/share-preview
 -                    POST /api/v1/sessions/{mid}/{sid}/start/continue
 -                    POST /api/v1/sessions/{mid}/{sid}/unarchive
+-                    POST /api/v1/sessions/{mid}/{sid}/unread-delivery
 agents.control       POST /api/v1/sessions/{mid}/{sid}/unread-promote
 -                    POST /api/v1/settings/spending-cap/reset
 -                    POST /api/v1/skills/import

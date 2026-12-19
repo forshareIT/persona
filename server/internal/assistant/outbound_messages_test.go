@@ -632,8 +632,8 @@ func TestOutboundPendingCardRejectsChangedIdentity(t *testing.T) {
 			}
 			yes := true
 			if _, err := h.Service.Action(ctx, Action{Op: "answer", InteractionID: card.ID,
-				Answer: standingJSON(t, proto.Resolution{Allow: &yes})}); err != nil {
-				t.Fatal(err)
+				Answer: standingJSON(t, proto.Resolution{Allow: &yes})}); !errors.Is(err, errNotPending) {
+				t.Fatalf("stale sender answer err = %v, want errNotPending", err)
 			}
 			select {
 			case err := <-done:

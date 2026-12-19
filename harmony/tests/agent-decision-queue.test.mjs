@@ -289,3 +289,19 @@ test('a preview-only refresh retires quick replies and still admits a full form 
   await queue.answerForm(root, p.row, fresh, 'answer', { 'Which color?': 'Green' }, 'full', () => true, true);
   assert.deepEqual(p.state.writes, [{ body: { answers: { 'Which color?': 'Green' } }, op: 'full' }]);
 });
+
+test('HTTP 410 stale resolve sets request_updated and reloads the queue', async () => {
+  const p = pair('one'), root = rootFor([p]), queue = new AgentDecisionQueue();
+  await queue.reload(root);
+  const card = queue.forSession(root, p.row)[0];
+  p.repo.resolve = async () => {
+    p.state.rows = [];
+    const err = new Error('gone');
+    err.status = 410;
+    err.code = 'approval_stale';
+    throw err;
+  };
+  await queue.answer(root, p.row, card, 'Blue', 'stale-410', () => true);
+  assert.equal(queue.error, 'request_updated');
+  assert.equal(queue.forSession(root, p.row).length, 0);
+});

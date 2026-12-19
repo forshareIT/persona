@@ -85,7 +85,7 @@ func supervisionSignalAllowed(mode string, g superviseSignal) bool {
 		sigParkedSummary, sigPRConflict, sigDraftPR, sigPREvent, sigStaleTodo:
 		return false
 	}
-	return true
+	return g.Kind != sigCoveredByDone || g.CoveredByDone == nil || g.CoveredByDone.HealthReason == "" // outcomes keeps only the terminal look-back
 }
 
 // supervisionSignalsAllowed reports whether mode sends a message made of list: off none, all every one, outcomes one

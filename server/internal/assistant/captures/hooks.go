@@ -3,6 +3,8 @@ package captures
 import (
 	"context"
 	"slices"
+
+	"github.com/nwverse/persona/server/internal/captureswire"
 )
 
 // Quick capture's test hooks (#7891): what only the root's tests take of it, because those tests still run it through
@@ -20,8 +22,8 @@ const (
 )
 
 // SortRound is one round of the loop on st, which keeps the captures: true when a whole batch was taken up and more may
-// be waiting.
-func (s *Component) SortRound(ctx context.Context, st captureStore) bool {
+// be waiting. It takes the neutral captureswire.Store the root's tests drive through the same port production adapts.
+func (s *Component) SortRound(ctx context.Context, st captureswire.Store) bool {
 	return s.captureRound(ctx, st)
 }
 

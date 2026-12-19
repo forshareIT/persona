@@ -276,7 +276,7 @@ func TestPersonaSettingsDiscoveredOptInRejectsStaleSignatureAndAutonomousBypass(
 		},
 	})
 	// Approving the stale card must reject the write because the discovered launcher signature changed.
-	answerCard(t, ctx, s, card.ID, true)
+	answerCardExpectEnded(t, ctx, s, card.ID, true)
 	var staleRes proto.ToolResult
 	select {
 	case staleRes = <-done:

@@ -38,8 +38,8 @@ func TestSettingRebuildValidationFailureIsDefinitelyNotApplied(t *testing.T) {
 	}()
 	cards := ft.waitPending(1)
 	allow := true
-	if err := ft.s.resolve(cards[0].ID, proto.Resolution{Allow: &allow}); err != nil {
-		t.Fatal(err)
+	if err := ft.s.resolve(cards[0].ID, proto.Resolution{Allow: &allow}); !errors.Is(err, errNotPending) {
+		t.Fatalf("not-applied resolve err = %v, want errNotPending", err)
 	}
 	select {
 	case got := <-done:

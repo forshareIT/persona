@@ -99,8 +99,14 @@ function elicitationLines(ix: Interaction, r: Resolution): AnswerLine[] {
   return lines.length ? lines : [{ label: "", answer: t("lib-answered.elicitation_submitted") }];
 }
 
-/** Why a card could not be answered any more (410, its `status`). */
-export function endedText(status: unknown): string {
+/** Why a card could not be answered any more (410, its `status` and optional `code`). */
+export function endedText(status: unknown, code?: unknown): string {
+  if (code === "approval_stale" || status === "stale") {
+    return t("lib-answered.ended_stale");
+  }
+  if (code === "approval_not_applied") {
+    return t("lib-answered.ended_not_applied");
+  }
   switch (status) {
     case "expired":
       return t("lib-answered.ended_expired");

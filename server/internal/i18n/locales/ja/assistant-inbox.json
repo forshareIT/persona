@@ -52,5 +52,8 @@
   "entity_state_resolved": "解決済み",
   "entity_state_approved": "承認済み",
   "entity_state_completed": "完了",
-  "entity_superseded_reason": "関連項目が{state}になったため、古い通知を終了しました"
+  "entity_superseded_reason": "関連項目が{state}になったため、古い通知を終了しました",
+  "grounding_open_original": "元のメッセージを開く",
+  "grounding_handback_text": "元のメッセージ内容を完全に取得できなかったため、元のメッセージを開いて詳細を確認してから返信してください。",
+  "grounding_handback_note": "あなたの確認待ちに切り替えました。下書きに元のメッセージの可視内容で確認できない番号やリンクが含まれていたため、そのまま送信できる返信としては保留しました。"
 }

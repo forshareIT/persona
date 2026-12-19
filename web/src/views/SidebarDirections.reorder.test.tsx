@@ -267,34 +267,30 @@ describe("SidebarDirectionsSection direct drag-and-drop reordering", () => {
     expect(host.querySelector("[data-direction-drag-handle]")).toBeNull();
   });
 
-  it("renders one decorative grip inside every reorderable drag handle and nowhere else", () => {
+  it("keeps reorderable drag handles free of floating grip icons outside the row capsule", () => {
     renderControlled({ onReorder: vi.fn() });
     const handles = [...host.querySelectorAll<HTMLElement>("[data-direction-drag-handle]")];
     expect(handles).toHaveLength(3);
     for (const handle of handles) {
-      const grips = handle.querySelectorAll(":scope > .direction-drag-grip");
-      expect(grips).toHaveLength(1);
-      const grip = grips[0]!;
-      // Decorative: the whole header is the drag surface; the labeled Move up / Move down menu covers keyboards.
-      expect(grip.getAttribute("aria-hidden")).toBe("true");
-      expect(grip.querySelector("svg")).not.toBeNull();
+      expect(handle.getAttribute("draggable")).toBe("true");
+      expect(handle.querySelector(".direction-drag-grip")).toBeNull();
     }
-    expect(host.querySelectorAll(".direction-drag-grip")).toHaveLength(3);
+    expect(host.querySelectorAll(".direction-drag-grip")).toHaveLength(0);
   });
 
-  it("renders no grip while reordering is unavailable", () => {
-    // Several directions but no onReorder handler: no drag wrapper, no grip.
+  it("renders no drag handles while reordering is unavailable", () => {
+    // Several directions but no onReorder handler: no drag wrapper.
     renderControlled({ onReorder: undefined });
     expect(host.querySelector("[data-direction-drag-handle]")).toBeNull();
     expect(host.querySelector(".direction-drag-grip")).toBeNull();
 
-    // A reorder handler with a single direction: dragging stays off and no grip promises it.
+    // A reorder handler with a single direction: dragging stays off.
     renderControlled({ list: [entries[0]], onReorder: vi.fn() });
     expect(host.querySelector("[data-direction-drag-handle]")).toBeNull();
     expect(host.querySelector(".direction-drag-grip")).toBeNull();
   });
 
-  it("puts the grip in the drag wrapper even when the direction has no tree node", () => {
+  it("keeps the drag wrapper clean even when the direction has no tree node", () => {
     const dragHeaderProps = {
       draggable: true as const,
       onDragStart: vi.fn(),
@@ -316,10 +312,8 @@ describe("SidebarDirectionsSection direct drag-and-drop reordering", () => {
     });
     const handle = host.querySelector<HTMLElement>('[data-direction-drag-handle="lead-solo"]')!;
     expect(handle).not.toBeNull();
-    const grip = handle.querySelector(":scope > .direction-drag-grip")!;
-    expect(grip).not.toBeNull();
-    expect(grip.getAttribute("aria-hidden")).toBe("true");
-    // The row link stays a sibling of the grip, not covered by it.
+    expect(handle.getAttribute("draggable")).toBe("true");
+    expect(handle.querySelector(".direction-drag-grip")).toBeNull();
     expect(handle.querySelector('a[href="/persona/lead-solo"]')).not.toBeNull();
   });
 });
@@ -358,11 +352,11 @@ describe("Sidebar pinned chat drag integration and ConversationRowMenu fallback"
     const itemC = host.querySelector<HTMLElement>('[data-direction-drag-item="lead-c"]')!;
     mockBox(itemC, 80, 40);
 
-    // Every reorderable leader row carries the decorative grip that makes the gesture discoverable.
+    // Reorderable leader rows carry whole-header drag handles without floating external grip icons.
     for (const id of ["lead-a", "lead-b", "lead-c"]) {
-      const grip = host.querySelector(`[data-direction-drag-handle="${id}"] > .direction-drag-grip`);
-      expect(grip, `missing grip for ${id}`).not.toBeNull();
-      expect(grip!.getAttribute("aria-hidden")).toBe("true");
+      const handle = host.querySelector(`[data-direction-drag-handle="${id}"]`);
+      expect(handle, `missing drag handle for ${id}`).not.toBeNull();
+      expect(handle!.querySelector(".direction-drag-grip")).toBeNull();
     }
 
     act(() => { handleA.dispatchEvent(dragEvent("dragstart")); });

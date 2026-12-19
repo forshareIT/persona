@@ -49,11 +49,13 @@ func HealthEntry(lang, sourceID, sourceTitle, targetID, targetTitle, reason stri
 
 // EntryForSignal builds the right covered-by entry for a persisted wake payload. healthReason==""
 // is the terminal look-back; otherwise it is the non-terminal health revisit. The root supplies
-// the neutral ledger facts; the component owns validity classification and rendering. ok=false
-// means drop (a stale health wake whose target turned terminal); retry=true asks for a later sweep.
-func EntryForSignal(lang, sourceID, sourceTitle, targetID, targetTitle, healthReason string, healthHours int, idleSince time.Time, targetTerminal bool, terminalOutcome string, doneWhen []string, link string, quiet bool, now time.Time) (e prompts.SuperviseEntry, ok, retry bool) {
+// the neutral ledger facts, including the stored episode key and the target's live park/baseline
+// anchors; the component owns validity classification and rendering. ok=false means drop (a stale
+// health wake whose target recovered, changed episode or turned terminal); retry=true asks for a
+// later sweep (terminal wake before the target is terminal).
+func EntryForSignal(lang, sourceID, sourceTitle, targetID, targetTitle, healthReason string, healthHours int, healthEpisodeKey string, idleSince, parkAt time.Time, parked, targetTerminal bool, terminalOutcome string, doneWhen []string, link string, quiet bool, now time.Time) (e prompts.SuperviseEntry, ok, retry bool) {
 	if healthReason != "" {
-		reason, hours, valid := HealthRevision(healthReason, healthHours, idleSince, now, targetTerminal)
+		reason, hours, valid := HealthDelivery(healthReason, healthHours, healthEpisodeKey, idleSince, parkAt, parked, targetTerminal, now)
 		if !valid {
 			return prompts.SuperviseEntry{}, false, false
 		}

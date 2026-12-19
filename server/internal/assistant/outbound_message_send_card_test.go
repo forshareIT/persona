@@ -831,12 +831,10 @@ func TestMessageSendClarifyFlows(t *testing.T) {
 		}
 		h.f.setSessions("server", proto.Session{MachineID: "server", SessionID: "s1", Assistant: true, Agent: "claude", Status: proto.StatusIdle})
 		yes := true
-		if _, err := h.Service.Action(context.Background(), Action{
-			Op:            "answer",
-			InteractionID: card.ID,
-			Answer:        standingJSON(t, proto.Resolution{Allow: &yes}),
-		}); err != nil {
-			t.Fatal(err)
+		if res, err := h.Service.Action(context.Background(), Action{
+			Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &yes}),
+		}); res.OK || !errors.Is(err, errNotPending) {
+			t.Fatalf("stale clarified answer = (%+v, %v), want OK=false and errNotPending", res, err)
 		}
 		if len(c.got) != 0 || len(st.audit) != 0 {
 			t.Fatalf("stale clarified send escaped: %+v %+v", c.got, st.audit)

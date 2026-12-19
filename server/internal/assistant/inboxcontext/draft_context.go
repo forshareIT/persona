@@ -850,7 +850,7 @@ func extractDraftHistoryAndStyle(
 	formatted := make([]formattedDraftEntry, 0, len(entries))
 	for _, en := range entries {
 		body := en.Text()
-		if entryAlreadyInContext(body, itemContext, ctxBodies, existingNorm) || isDraftNoisePlaceholder(body) || aiSelfIntroRe.MatchString(body) {
+		if entryAlreadyInContext(body, itemContext, ctxBodies, existingNorm) || strings.TrimSpace(body) == "" || mediaPlaceholderRe.MatchString(strings.TrimSpace(body)) || aiSelfIntroRe.MatchString(body) {
 			continue
 		}
 		cleanText := sanitizeDraftStyleTags(clipRunes(SanitizeContextLine(body), 200))
@@ -975,10 +975,7 @@ func cleanDraftOwnerStyleSample(text string) string {
 
 func isDraftNoisePlaceholder(text string) bool {
 	s := strings.TrimSpace(text)
-	if s == "" {
-		return true
-	}
-	return mediaPlaceholderRe.MatchString(s)
+	return s == "" || draftNoisePlaceholderRe.MatchString(s)
 }
 
 func stripLastLine(s string) string {

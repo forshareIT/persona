@@ -38,6 +38,7 @@ export interface SummaryLineage {
 }
 
 export interface TranscriptHeadStep {
+  step_index?: unknown;
   type?: unknown;
   source?: unknown;
   content?: unknown;
@@ -115,6 +116,16 @@ export function isAgentIntroducedHead(steps: readonly unknown[] | null | undefin
 
 // USER_REQUEST_TAG wraps a prompt typed into agy as its transcript stores it: "<USER_REQUEST>\n<the prompt>…" (#25337).
 const USER_REQUEST_TAG = "<USER_REQUEST>";
+
+const SCHEDULED_RUN = /^\[(?:LOOP|CRON|SCHEDULED)(?:_[A-Z0-9]+)+\] id=[\w.-]+(?: [a-z_]+=\S+){2}(?:\s|$)/;
+
+// A generated summary can replace the preview with a title. Only consider
+// the first line of an explicit request at step zero, never nested examples.
+export function isScheduledHead(step: TranscriptHeadStep | undefined): boolean {
+  return step?.step_index === 0 && step.type === "USER_INPUT" && step.source === "USER_EXPLICIT" &&
+    typeof step.content === "string" && step.content.startsWith(USER_REQUEST_TAG + "\n") &&
+    SCHEDULED_RUN.test(step.content.slice(USER_REQUEST_TAG.length + 1));
+}
 
 // isOrcaWorkerHead: the conversation's first prompt is Orca's dispatch preamble, bare or inside agy's USER_REQUEST tag.
 export function isOrcaWorkerHead(steps: readonly unknown[] | null | undefined): boolean {
@@ -244,8 +255,7 @@ function shapedRow(row: RawSummaryRow): SummaryStateRow {
   // A dispatcher envelope carries a run id and named arguments. Keep neither the
   // preview nor any argument in the cache or on the wire. A title is not evidence.
   const { preview, ...summary } = row;
-  const scheduledRun = typeof preview === "string" &&
-    /^\[(?:LOOP|CRON|SCHEDULED)(?:_[A-Z0-9]+)+\] id=[\w.-]+(?: [a-z_]+=\S+){2}(?:\s|$)/.test(preview);
+  const scheduledRun = typeof preview === "string" && SCHEDULED_RUN.test(preview);
   return { ...summary, WorkspaceURIs: workspaceUris, scheduledRun };
 }
 

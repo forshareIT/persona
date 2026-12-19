@@ -57,7 +57,7 @@ import { useTagGroupFolds } from "../../../lib/use-tag-group-folds";
 import { countsLabel, conversationDirectionCounts, directionHint, directionLabel, useDirectionNames, useLeaderCounts, userCheckLabel, visibleSectionCounts } from "../../../lib/direction-names";
 import { conversationDirections, hasConversationHomes, hasDirectionChildren, secretaryDirection, useDirectionTree } from "../../../lib/direction-tree";
 import { useSidebarConversationTreeEnabled } from "../../../lib/sidebar-conversation-tree";
-import { DirectionDragGrip, sidebarConversations, SidebarConversationRow, SidebarDirectionRow, SidebarDirectionsSection, SidebarMainChatTasks, type DirectionDragHeaderProps, type SidebarDirectionEntry } from "../../SidebarDirections";
+import { sidebarConversations, SidebarConversationRow, SidebarDirectionRow, SidebarDirectionsSection, SidebarMainChatTasks, type DirectionDragHeaderProps, type SidebarDirectionEntry } from "../../SidebarDirections";
 import { conversationPage } from "../../../lib/conversation-page";
 import { href, navigate, onLinkClick, routePath, showsSession, type Route } from "../../../lib/router";
 import { useScrollMemory } from "../../../lib/scroll-memory";
@@ -611,7 +611,7 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
       const row = (
         <SessionRow key={id} s={c} k={`j:${id}`} reg={reg} hover={hover} active={activeKey === `j:${id}`} to={to} go={go} label={label} arrangeId={waiting || temporary || pinned ? undefined : id} directionId={node?.id} workingMark={node?.running} hint={hint} hintFull keepTrailing={Boolean(hint)} showState={false} leading={leading} onMenu={onConvMenu} menuLabel={t("conversation-menu.actions")} noNativeDrag={noNativeDrag} background={assistant?.background_supervisor} taskChats={taskChats} />
       );
-      return dragHeaderProps ? <div data-direction-drag-handle={id} {...dragHeaderProps}><DirectionDragGrip />{row}</div> : row;
+      return dragHeaderProps ? <div data-direction-drag-handle={id} {...dragHeaderProps}>{row}</div> : row;
     };
     return conversationTreeEnabled || reserveSlot ? (
       <SidebarConversationRow key={id} id={id} name={label} node={conversationTreeEnabled ? node : undefined} reserveSlot={reserveSlot} isHiddenFiledSession={isHiddenFiledSession} reg={reg} hover={hover} go={go} onNavigate={onNavigate} row={draw} />

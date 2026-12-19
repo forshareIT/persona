@@ -25,8 +25,8 @@ func TestSupervisionSignalCustodyClasses(t *testing.T) {
 	}
 	for want, signals := range map[custody.Class][]superviseSignal{
 		custody.ClassReturn(): append(of(sigReview, sigIdle, sigUnjudged, sigAllStopped, sigTimedOut, sigInterrupted, sigFailed,
-			sigStarted, sigOrphaned, sigRecovered, sigAgentSendReplies, sigHandoffResult, sigPRMerged, sigParentCloseout, sigPREvent),
-			superviseSignal{Kind: sigReport, Report: upReportDone}, superviseSignal{Kind: sigIdle, Handoff: true},
+			sigStarted, sigOrphaned, sigRecovered, sigAgentSendReplies, sigHandoffResult, sigPRMerged, sigParentCloseout, sigCoveredByDone, sigPREvent),
+			superviseSignal{Kind: sigReport, Report: upReportDone}, superviseSignal{Kind: sigIdle, Handoff: true}, superviseSignal{Kind: sigCoveredByDone, CoveredByDone: &coveredByDoneSignal{Outcome: "done"}},
 			superviseSignal{Kind: sigInbox, Report: inboxForwardFailure, Inbox: &prompts.SuperviseInbox{}}),
 		custody.ClassDecision(): append(of(sigNeedsYou, sigAsk, sigEscalated, sigDecide, sigDecisionReply, sigParkDecided,
 			sigOwnerCannot, sigRecheck, sigUndecidable, sigParkedDue, sigStuck, sigTodoReady, sigPRConflict, sigEstimateDue,
@@ -35,7 +35,7 @@ func TestSupervisionSignalCustodyClasses(t *testing.T) {
 			superviseSignal{Kind: sigCheck, Report: checkDecidedReport}),
 		custody.ClassNotice(): append(of(sigStalled, sigNoProgress, sigLoopNoop, sigDraftPR, sigParkedSummary, sigInbox),
 			superviseSignal{Kind: sigReport, Report: upReportProgress}, superviseSignal{Kind: sigUnjudged, JudgeDown: true},
-			superviseSignal{Kind: sigCheck, Report: checkNoProgressReport}),
+			superviseSignal{Kind: sigCheck, Report: checkNoProgressReport}, superviseSignal{Kind: sigCoveredByDone, CoveredByDone: &coveredByDoneSignal{HealthReason: "long_park"}}),
 	} {
 		for _, g := range signals {
 			if g.custodyClass() != want || g.immediate() == (want == custody.ClassNotice()) {

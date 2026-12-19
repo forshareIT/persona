@@ -26,6 +26,7 @@ internal/assistantwire
 internal/bgjobwire
 internal/hooks/hookwire
 internal/buswire
+internal/captureswire
 internal/changelogwire
 internal/cliwire
 internal/collabwire

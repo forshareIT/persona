@@ -6777,9 +6777,11 @@ export class ClientModel {
           }
           return;
         }
-        decision.status = error instanceof HttpFailure && error.resultPending ? 'pending' : error instanceof HttpFailure && error.resultUnknown ? 'unknown' : 'open';
+        const gone = error instanceof HttpFailure && error.status === 410;
+        decision.status = error instanceof HttpFailure && error.resultPending ? 'pending' : error instanceof HttpFailure && error.resultUnknown ? 'unknown' : gone ? 'cancelled' : 'open';
         this.operationState = ['pending', 'unknown'].includes(decision.status) ? decision.status : 'failed';
         this.failure(error as Error);
+        if (error instanceof HttpFailure && (error.status === 409 || error.status === 410)) await this.loadChat(row);
         return;
       }
       if (!current()) return;
@@ -6805,7 +6807,8 @@ export class ClientModel {
         }
         return;
       }
-      decision.status = error instanceof HttpFailure && error.resultPending ? 'pending' : error instanceof HttpFailure && error.resultUnknown ? 'unknown' : 'open';
+      const gone = error instanceof HttpFailure && error.status === 410;
+      decision.status = error instanceof HttpFailure && error.resultPending ? 'pending' : error instanceof HttpFailure && error.resultUnknown ? 'unknown' : gone ? 'cancelled' : 'open';
       if (!personaQuestion) this.operationState = ['pending', 'unknown'].includes(decision.status) ? decision.status : 'failed';
       this.failure(error as Error);
       if (error instanceof HttpFailure && (error.status === 409 || error.status === 410)) await this.loadChat(row);

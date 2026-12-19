@@ -72,6 +72,49 @@ func TestValidateUnreadQuietSettings(t *testing.T) {
 	}
 }
 
+func TestDeliveredResultUsesExactTurnAndQuietSafeguards(t *testing.T) {
+	row := quietRow("result", func(s *proto.Session) {
+		s.Rev = 17
+		s.Hierarchy.RuntimeFollowup = true
+	})
+	ctx := NewUnreadQuietContext(time.Time{}, UnreadQuietPolicy{HideBackgroundUnread: true},
+		func(string) (time.Time, bool) { return time.Time{}, true }, nil, nil, nil)
+	if ShouldQuietUnread(&row, ctx) {
+		t.Fatal("completion without a receipt folded")
+	}
+	ctx = ctx.WithDelivery(func(id string, rev int64, at time.Time) bool {
+		return id == row.SessionID && rev == row.Rev && at.Equal(row.UpdatedAt)
+	})
+	if ok, why := ClassifyUnreadQuiet(&row, ctx); !ok || why != "delivered" {
+		t.Fatalf("delivered final turn: %v, %q", ok, why)
+	}
+	for name, edit := range map[string]func(*proto.Session){
+		"new revision":      func(s *proto.Session) { s.Rev++ },
+		"new timestamp":     func(s *proto.Session) { s.UpdatedAt = s.UpdatedAt.Add(time.Nanosecond) },
+		"different session": func(s *proto.Session) { s.SessionID = "other" },
+		"external activity": func(s *proto.Session) { s.SetExternalTurn(true) },
+		"direct assistant":  func(s *proto.Session) { s.Assistant = true },
+		"handoff":           func(s *proto.Session) { s.Title = "Handover: take over" },
+		"question":          func(s *proto.Session) { s.LastText = "Continue?" },
+		"working":           func(s *proto.Session) { s.Status = proto.StatusWorking },
+		"approval":          func(s *proto.Session) { s.PendingInteractions = 1 },
+		"failure":           func(s *proto.Session) { s.TurnError = "failed" },
+		"undelivered":       func(s *proto.Session) { s.Undelivered = &[]proto.UndeliveredMessage{{Text: "retry"}} },
+	} {
+		candidate := row
+		edit(&candidate)
+		if ShouldQuietUnread(&candidate, ctx) {
+			t.Errorf("%s folded", name)
+		}
+	}
+	for _, known := range []bool{true, false} {
+		ctx.ownerMsgAt = func(string) (time.Time, bool) { return row.UpdatedAt.Add(time.Minute), known }
+		if ShouldQuietUnread(&row, ctx) {
+			t.Fatalf("owner engagement known=%t did not veto delivery", known)
+		}
+	}
+}
+
 func TestHideRoutineTaskUnread(t *testing.T) {
 	unattended := func(string) (time.Time, bool) { return time.Time{}, true }
 	unprotected := func(string) (bool, bool) { return false, true }

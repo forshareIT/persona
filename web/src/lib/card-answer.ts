@@ -241,7 +241,7 @@ async function send(ix: Interaction, body: Resolution, headers?: Record<string, 
     }
     if (e instanceof ApiError && e.status === 410) {
       endInteraction(ix.id, undefined, ix.created_at); // over (expired, withdrawn, handed back): nothing left to answer
-      return { ok: false, error: endedText(e.body.status) };
+      return { ok: false, error: endedText(e.body.status, e.code) };
     }
     if (e instanceof ApiError && e.code === "prompt_changed") return { ok: false, error: t("chat-interactions.prompt_changed") };
     if (e instanceof ApiError && e.code === "voice_lint_ack_required") return { ok: false, error: t("chat-interactions.voice_lint_ack_required") };

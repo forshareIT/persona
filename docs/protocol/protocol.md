@@ -5336,6 +5336,21 @@ positive decisions in `state.unread` (omitted at zero). The raw state and total 
 the group for this visit. Turning the setting off restores the earlier filter. No seen mark, archive, notification
 choice, session lineage or assignment changes.
 
+A full-access caller that has verified successful delivery of a completed result can send
+`POST /api/v1/sessions/{mid}/{sid}/unread-delivery` with
+`{"delivered":true,"rev":17,"updated_at":"2026-01-03T02:04:05.123456789Z"}`.
+Use the positive revision and exact timestamp of the delivered result. Send only the latest confirmed terminal
+delivery. A title, an attempted send or a later list snapshot alone cannot establish it. The owning manager
+requires a live, completed Unread row matching both values. A missing row returns 404 and a mismatch returns 409.
+Only full credentials can submit receipts. The route does not grant extension access.
+
+A 200 response returns `ok`, canonical `machine_id`, `session_id`, `rev`, `updated_at`, `delivered` and `changed`.
+Replaying the same receipt returns `changed: false`. Send `delivered: false` with the same version to withdraw it.
+Withdrawal cannot clear another version. The manager retains up to 2,048 session receipts. Receipt storage is
+independent of the display preference. Only `hide_background_unread` enables this rule. The manager reevaluates
+the exact version and the usual safeguards before folding. Earlier inputs in a delivered turn are allowed.
+Owner activity, pending work, errors, handoffs, pinned sessions and Promote still take precedence.
+
 For compatibility with clients that only know #19545, a paired device's Agents display pages (`agents_only=1`,
 `roots=1&summary=1` or `with_space_order=1`) get the selected group in the displayed `agent_introduced` bit,
 filter and `agent_introduced_unread` count. This applies only to unread rows and leaves `is_subagent` intact.

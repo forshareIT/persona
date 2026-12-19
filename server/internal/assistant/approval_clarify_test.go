@@ -106,11 +106,8 @@ func TestClarifiedApprovalConcurrentAllowClaimsOnce(t *testing.T) {
 	}()
 	select {
 	case err := <-second:
-		if err == nil {
-			t.Fatal("a concurrent second Allow was accepted")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("a concurrent second Allow entered apply instead of losing the final claim")
+		t.Fatalf("second Allow settled before first Apply finished: %v", err)
+	case <-time.After(40 * time.Millisecond):
 	}
 	if got := applies.Load(); got != 1 {
 		t.Fatalf("apply count while the first Allow is in flight = %d, want one", got)
@@ -118,6 +115,9 @@ func TestClarifiedApprovalConcurrentAllowClaimsOnce(t *testing.T) {
 	release()
 	if err := <-first; err != nil {
 		t.Fatalf("first Allow: %v", err)
+	}
+	if err := <-second; !errors.Is(err, errNotPending) {
+		t.Fatalf("second Allow = %v, want errNotPending", err)
 	}
 	if got := applies.Load(); got != 1 {
 		t.Fatalf("final apply count = %d, want exactly one", got)

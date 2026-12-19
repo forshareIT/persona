@@ -25,6 +25,16 @@ type InboxItem struct {
 	AtMe, AtAll bool
 	// MomentNotice is a Moments item's notice kind: comment | reply | atInPost | atInComment; "" when not known.
 	MomentNotice string
+	// ContentCoverage classifies how much of the newest message's visible content was extracted
+	// ("full", "partial", "opaque"; empty means unspecified).
+	ContentCoverage string
+	// ContentCoverageReason gives a short machine code when ContentCoverage is partial or opaque.
+	ContentCoverageReason string
+	// AlertSeverity, AlertTicketRef, and AlertAssigned carry source-verified structured alert
+	// metadata when present on the current item.
+	AlertSeverity  string
+	AlertTicketRef string
+	AlertAssigned  bool
 }
 
 func RenderInboxItem(it InboxItem) string { return render("inbox/item", it) }

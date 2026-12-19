@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/infotag"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/captureswire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
@@ -22,31 +22,11 @@ import (
 // conversation gets a message or a turn. The work loop (capture_sort.go) sorts it into a track and tags it later, in
 // one model call, and files the ones it is sure of into that track's inbox/.
 
-// captureReader is the historical read plane of quick capture: the list projection and the briefing lines read only
-// rows. It is the narrow interface the Core read path depends on, so the historical assistant_captures rows stay
-// readable when the write/sort path moves to the optional module in PR-C3 and that module is off.
-type captureReader interface {
-	Captures(ctx context.Context, f db.CaptureFilter) ([]db.Capture, error)
-}
-
-// captureWriter is the write and sort/file plane: taking a capture in, reading the next rows to sort and recording a
-// sort or file result. The POST route and the work loop depend on it; the read paths do not.
-type captureWriter interface {
-	InsertCapture(ctx context.Context, c db.Capture) (db.Capture, bool, error)
-	CapturesToSort(ctx context.Context, maxAttempts, limit int) ([]db.Capture, error)
-	SetCaptureResult(ctx context.Context, id, status string, sort, filedTo []byte, errText string, tried bool) (bool, error)
-}
-
-// captureStore is the full capture store: the composition of the two narrow planes. It stays only because the frozen
-// root-test hook SortRound in hooks.go names it; that seam is removed when the root tests move in PR-C5.
-type captureStore interface {
-	captureReader
-	captureWriter
-}
-
-var _ captureReader = (*db.DB)(nil)
-var _ captureWriter = (*db.DB)(nil)
-var _ captureStore = (*db.DB)(nil)
+// The component depends only on the neutral captureswire planes: captureswire.Reader for the list projection and the
+// briefing lines, captureswire.Writer for taking a capture in and the sort/file loop, and captureswire.Store for both.
+// The composition-root store (internal/assistant/repositorystore) adapts the database to these signatures through
+// db.CapturesWireStore; test fakes implement the same port. This keeps the component free of internal/db ahead of the
+// module move in PR-C3.
 
 // Limits of what one capture holds.
 const (
@@ -139,7 +119,7 @@ func (s *Component) captureCreate(w http.ResponseWriter, r *http.Request) {
 	if !s.host.UserOnly(w, r) {
 		return
 	}
-	st, ok := s.host.Store().(captureWriter)
+	st, ok := s.host.Store().(captureswire.Writer)
 	if !ok {
 		apierr.Write(w, http.StatusServiceUnavailable, errors.New("capture store unavailable"))
 		return
@@ -155,8 +135,9 @@ func (s *Component) captureCreate(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
-	got, created, err := st.InsertCapture(ctx, db.Capture{ID: "cap_" + randomHex(8), ClientID: string(in.ClientID), Source: in.Source,
-		Kind: string(in.Kind), Text: in.Text, URL: in.URL, SpaceHint: in.SpaceHint})
+	got, created, err := st.InsertCapture(ctx, captureswire.Capture{ID: captureswire.CaptureID("cap_" + randomHex(8)),
+		ClientID: captureswire.ClientID(in.ClientID), Source: assistantwire.CaptureSource(in.Source), Kind: in.Kind,
+		Text: in.Text, URL: in.URL, SpaceHint: captureswire.SpaceSlug(in.SpaceHint)})
 	if err != nil {
 		apierr.Write(w, http.StatusInternalServerError, err)
 		return
@@ -168,7 +149,7 @@ func (s *Component) captureCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(assistantwire.CaptureAccepted{ID: assistantwire.CaptureID(got.ID), Status: assistantwire.CaptureStatus(got.Status),
+	_ = json.NewEncoder(w).Encode(assistantwire.CaptureAccepted{ID: assistantwire.CaptureID(got.ID), Status: got.Status,
 		Duplicate: !created})
 }
 
@@ -176,18 +157,18 @@ func (s *Component) captureList(w http.ResponseWriter, r *http.Request) {
 	if !s.host.UserOnly(w, r) {
 		return
 	}
-	st, ok := s.host.Store().(captureReader)
+	st, ok := s.host.Store().(captureswire.Reader)
 	if !ok {
 		apierr.Write(w, http.StatusServiceUnavailable, errors.New("capture store unavailable"))
 		return
 	}
-	var f db.CaptureFilter
+	var f captureswire.Filter
 	if status := r.URL.Query().Get("status"); status != "" {
 		if !assistantwire.CaptureStatus(status).Valid() {
 			apierr.Write(w, http.StatusBadRequest, fmt.Errorf("status: one of %s", strings.Join(captureStatuses, ", ")))
 			return
 		}
-		f.Statuses = []string{status}
+		f.Statuses = []assistantwire.CaptureStatus{assistantwire.CaptureStatus(status)}
 	}
 	f.Limit = captureListMax
 	ctx := r.Context()
@@ -199,7 +180,7 @@ func (s *Component) captureList(w http.ResponseWriter, r *http.Request) {
 	cats := s.captureCategories(ctx, rows)
 	out := assistantwire.Captures{Captures: []assistantwire.Capture{}}
 	for _, c := range rows {
-		out.Captures = append(out.Captures, wireCapture(c, cats[c.ID]))
+		out.Captures = append(out.Captures, wireCapture(c, cats[string(c.ID)]))
 	}
 	apierr.WriteJSON(w, out)
 }
@@ -215,7 +196,7 @@ type captureCats struct {
 func (c captureCats) sensitive() bool { return len(c.cats) > 0 || !c.tagged }
 
 // captureCategories are the categories of captures rows, by id (captureCats{} for one never tagged or unreadable).
-func (s *Component) captureCategories(ctx context.Context, rows []db.Capture) map[string]captureCats {
+func (s *Component) captureCategories(ctx context.Context, rows []captureswire.Capture) map[string]captureCats {
 	out := map[string]captureCats{}
 	st, ok := s.host.Store().(infotag.CategoryStore)
 	if !ok || len(rows) == 0 {
@@ -223,11 +204,11 @@ func (s *Component) captureCategories(ctx context.Context, rows []db.Capture) ma
 	}
 	ids := make([]string, 0, len(rows))
 	for _, c := range rows {
-		ids = append(ids, c.ID)
+		ids = append(ids, string(c.ID))
 	}
 	rctx, cancel := context.WithTimeout(ctx, infotag.StoreTimeout)
 	defer cancel()
-	tags, err := st.InfoCategories(rctx, db.InfoCategoryCapture, ids)
+	tags, err := st.InfoCategories(rctx, infotag.CategoryCapture, ids)
 	if err != nil {
 		s.host.Logf("captures: read categories: %v", err)
 		return out
@@ -247,10 +228,10 @@ func (s *Component) captureCategories(ctx context.Context, rows []db.Capture) ma
 }
 
 // wireCapture is c as the apps see it.
-func wireCapture(c db.Capture, cats captureCats) assistantwire.Capture {
+func wireCapture(c captureswire.Capture, cats captureCats) assistantwire.Capture {
 	out := assistantwire.Capture{ID: assistantwire.CaptureID(c.ID), ClientID: assistantwire.CaptureClientID(c.ClientID), CreatedAt: c.CreatedAt,
-		Source: c.Source, Kind: assistantwire.CaptureKind(c.Kind), Text: c.Text, URL: c.URL, SpaceHint: c.SpaceHint,
-		Status: assistantwire.CaptureStatus(c.Status), Categories: cats.cats, Tagged: cats.tagged}
+		Source: string(c.Source), Kind: c.Kind, Text: c.Text, URL: c.URL, SpaceHint: string(c.SpaceHint),
+		Status: c.Status, Categories: cats.cats, Tagged: cats.tagged}
 	if out.Categories == nil {
 		out.Categories = []string{}
 	}

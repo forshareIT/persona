@@ -44,7 +44,7 @@ const agentsUnreadQuietOriginsKey = "agents.unread_quiet_origins"
 const agentsUnreadQuietPrefixesKey = "agents.unread_quiet_prefixes"
 const agentsUnreadSettleHoursKey = "agents.unread_settle_hours"
 
-// LoadBackgroundUnread warms local Unread quiet rules and per-session promotions before the first fleet publication.
+// LoadBackgroundUnread warms local Unread rules, promotions and delivery receipts before the first fleet publication.
 // A secondary manager's own store must not displace the shared choice on reconnect.
 func (c *Component) LoadBackgroundUnread(ctx context.Context) {
 	if st := c.host.Store(); st != nil {
@@ -59,6 +59,9 @@ func (c *Component) LoadBackgroundUnread(ctx context.Context) {
 		c.backgroundMu.Unlock()
 	}
 	c.LoadPromoted(ctx)
+	c.deliveryMu.Lock()
+	defer c.deliveryMu.Unlock()
+	_ = c.loadDeliveriesLocked(ctx) // Missing evidence leaves rows visible. Retry on reconnect or a receipt.
 }
 
 // KeepSeenUnread reports the effective opt-in setting that keeps read rows in Unread across navigations.
@@ -363,10 +366,10 @@ func (c *Component) UseHerdrTabName(ctx context.Context) bool {
 	return false
 }
 
-// Routes serves GET and PUT /api/v1/agents/display-settings and POST /api/v1/sessions/{mid}/{sid}/unread-promote.
-// Only a full device may mutate display settings or Unread promotions.
+// Routes serves Agents display settings, Unread promotion and per-version delivery receipts.
 func (c *Component) Routes() {
 	c.promoteRoutes()
+	c.host.Handle("POST /api/v1/sessions/{mid}/{sid}/unread-delivery", c.unreadDelivery)
 	c.host.Handle("GET /api/v1/agents/display-settings", func(w http.ResponseWriter, r *http.Request) {
 		out, err := c.ReadDisplay(r.Context())
 		if err != nil {

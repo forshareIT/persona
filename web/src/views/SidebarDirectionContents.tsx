@@ -82,10 +82,22 @@ const SidebarDirectionFiled = memo(function SidebarDirectionFiled({
                 onMouseEnter={() => hover(rowK)}
                 data-direction-filed={key}
                 aria-label={word ? `${title}, ${word}` : title}
-                className="relative z-10 flex min-h-[var(--sidebar-row)] items-center gap-2 rounded-control py-1 sidebar-branch-start sidebar-direction-end text-tree-row text-ink transition-colors focus-visible:outline-2 focus-visible:outline-accent"
+                className="relative z-10 flex min-h-[var(--sidebar-row)] items-center gap-2 rounded-control py-1 pl-6 sidebar-direction-end text-tree-row text-ink transition-colors focus-visible:outline-2 focus-visible:outline-accent"
               >
-                {rpgIcons && <rpgIcons.RpgRoleIcon role={rpgIcons.sessionRpgRole(live)} size={18} />}
-                <StatusMark state={standing.dot} size="sm" label={false} />
+                <span className="relative inline-flex size-5 shrink-0 items-center justify-center">
+                  {rpgIcons ? (
+                    <>
+                      <rpgIcons.RpgRoleIcon role={rpgIcons.sessionRpgRole(live)} size={20} />
+                      {standing.dot !== "idle" && (
+                        <span className="absolute -bottom-0.5 -right-0.5 flex rounded-full bg-canvas p-px">
+                          <StatusMark state={standing.dot} size="sm" label={false} />
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <StatusMark state={standing.dot} size="sm" label={false} />
+                  )}
+                </span>
                 <span className="min-w-0 flex-1 truncate">{title}</span>
                 {word && (
                   <span className={cx("shrink-0 text-submeta font-medium whitespace-nowrap", tone)}>

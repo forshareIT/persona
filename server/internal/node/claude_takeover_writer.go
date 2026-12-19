@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/osproc"
 )
 
@@ -82,19 +83,7 @@ func readClaudeTakeoverProcess(path string) (claudeProc, error) {
 }
 
 func claudeWriterStartedAs(c claudeProc, start string) bool {
-	if mark := claudeFileStart(c.ProcStart); mark != "" {
-		return mark == start
-	}
-	// macOS's registry has a wall-clock startedAt but no native procStart. Reject stale entries left by an earlier
-	// process. Check the kernel's exact mark again before signaling.
-	darwin, ok := strings.CutPrefix(start, "darwin:")
-	if !ok || c.StartedAt <= 0 {
-		return false
-	}
-	sec, usec, _ := strings.Cut(darwin, ".")
-	s, err := strconv.ParseInt(sec, 10, 64)
-	us, usErr := strconv.ParseInt(usec, 10, 64)
-	return err == nil && usErr == nil && time.Unix(s, us*1000).UnixMilli() <= c.StartedAt
+	return claude.WriterStartMatches(start, claudeFileStart(c.ProcStart), c.StartedAt)
 }
 
 func (w claudeTakeoverWriter) canStop() bool {
@@ -121,20 +110,9 @@ func (w claudeTakeoverWriter) fillResume(r *resumed) {
 	if err != nil || !sameProcess(w.pid, w.start) {
 		return
 	}
-	for i, arg := range argv {
-		key, value, inline := strings.Cut(arg, "=")
-		if !inline && i+1 < len(argv) && !strings.HasPrefix(argv[i+1], "--") {
-			value = argv[i+1]
-		}
-		switch key {
-		case "--model":
-			r.execution.Model = firstNonEmpty(r.execution.Model, value)
-		case "--permission-mode":
-			r.mode = firstNonEmpty(r.mode, value)
-		case "--dangerously-skip-permissions":
-			r.mode = firstNonEmpty(r.mode, "bypassPermissions")
-		}
-	}
+	model, mode := claude.ResumeArgvOverrides(argv)
+	r.execution.Model = firstNonEmpty(r.execution.Model, model)
+	r.mode = firstNonEmpty(r.mode, mode)
 }
 
 func (w claudeTakeoverWriter) stop(ctx context.Context, id, profile string) error {

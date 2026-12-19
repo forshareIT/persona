@@ -88,7 +88,7 @@ describe("an agent's row", () => {
       const title = html.indexOf(`>${session.title}</span>`);
       expect(title).toBeGreaterThan(html.indexOf('data-state="needs_you"'));
       const afterTitle = html.slice(title);
-      expect(afterTitle).toMatch(/group-hover\/row:invisible[^>]*><span data-unseen-result/);
+      expect(afterTitle).toMatch(/group-hover\/row:mr-7[^>]*><span data-unseen-result/);
       expect(afterTitle.indexOf("text-status-needs-ink")).toBeGreaterThan(afterTitle.indexOf("data-unseen-result"));
     } finally {
       chooseAgentRowStyle("list");
@@ -106,9 +106,19 @@ describe("an agent's row", () => {
     expect(link(html)).not.toContain("aria-current");
     expect(link(html)).not.toContain("bg-hover-2");
   });
-  it("keeps its ⋯ shown when open, on hover only otherwise", () => {
-    expect(more(renderToStaticMarkup(<SessionRow {...rowProps} active />))).toMatch(/class="[^"]*\bflex\b/);
-    expect(more(renderToStaticMarkup(<SessionRow {...rowProps} active={false} />))).toMatch(/class="[^"]*\bhidden\b/);
+  it("keeps its ⋯ hidden at rest (even when open) and reveals it as an in-place overlay on hover/focus", () => {
+    const activeHtml = renderToStaticMarkup(<SessionRow {...rowProps} active />);
+    const restingHtml = renderToStaticMarkup(<SessionRow {...rowProps} active={false} />);
+    for (const html of [activeHtml, restingHtml]) {
+      const overlay = html.match(/<span data-row-more-overlay="true" class="([^"]*)"/)?.[1] ?? "";
+      expect(overlay).toContain("absolute");
+      expect(overlay).toContain("opacity-0");
+      expect(overlay).toContain("group-hover/row:opacity-100");
+      expect(overlay).toContain("group-focus-within/row:opacity-100");
+      expect(more(html)).toContain("size-6");
+      expect(link(html)).not.toContain("pr-8");
+    }
+    expect(activeHtml).toContain('data-row-active=""');
   });
 });
 
@@ -170,14 +180,14 @@ describe("where an agent was opened, as a mark at its row's end (#2526)", () => 
     expect(mark(render({ pane_id: "w1:p1" }, { endRoom: true }))).toBeUndefined();
     expect(link(render({ pane_id: "w1:p1" }, { endRoom: true }))).not.toMatch(/\n终端/);
   });
-  it("steps aside for the hover ⋯ like the rest of the row's end, and stays on the open row", () => {
+  it("fades out cleanly in place under the hover ⋯ overlay without shifting the row", () => {
     const desktop = { space_kind: "codex_app", source_kind: "codex_history", updated_at: at };
-    const resting = render(desktop);
-    expect(mark(resting)).toContain("group-hover/row:invisible");
-    expect(resting).toMatch(/<time [^>]*class="[^"]*group-hover\/row:invisible/);
-    const open = renderToStaticMarkup(<SessionRow {...rowProps} s={{ ...session, ...desktop }} active />);
-    expect(mark(open)).not.toContain("invisible");
-    expect(open).not.toContain("invisible");
+    for (const active of [false, true]) {
+      const html = renderToStaticMarkup(<SessionRow {...rowProps} s={{ ...session, ...desktop }} active={active} />);
+      expect(mark(html)).toContain("group-hover/row:opacity-0");
+      expect(html).toMatch(/<time [^>]*class="[^"]*group-hover\/row:opacity-0/);
+      expect(link(html)).not.toContain("pr-8");
+    }
   });
   it("tells a desktop window and Lark's mark apart by shape, not colour alone", () => {
     const desktop = mark(render({ space_kind: "codex_app", source_kind: "codex_history" }))!;
@@ -226,10 +236,10 @@ describe("a row's title keeps its room beside end metadata", () => {
     const when = html.match(/<time [^>]*class="([^"]*)"/)?.[1] ?? "";
     expect(when).toContain("@max-[250px]:hidden");
   });
-  it("lets a chat's time truncate instead of running under its in-flow ⋯ when the title is at its floor", () => {
+  it("lets a chat's time truncate cleanly while keeping min-w-6 clearance for hover ⋯", () => {
     const html = render({ s: { ...session, assistant: true, updated_at: "2026-12-07T11:06:00Z" }, showState: false, keepTrailing: true });
     const when = html.match(/<time [^>]*class="([^"]*)"/)?.[1] ?? "";
-    expect(when.split(" ")).toEqual(expect.arrayContaining(["min-w-0", "truncate"]));
+    expect(when.split(" ")).toEqual(expect.arrayContaining(["min-w-6", "truncate"]));
     expect(when.split(" ")).not.toContain("shrink-0");
     expect(when).toContain("@max-[250px]:hidden");
   });
@@ -358,19 +368,22 @@ describe("Persona's main row", () => {
 describe("a 常驻 lead row (#6214 keepTrailing)", () => {
   const lead: Session = { machine_id: "hub", session_id: "lead-a", title: "增长", cwd: "/", status: "idle", state: "idle", assistant: true };
   const props = { s: lead, k: "j:lead-a", reg: () => () => {}, hover: () => {}, to: { name: "session", mid: "hub", sid: "lead-a" } as const, go: () => () => {}, onMenu: () => {}, hint: "进行中 1 · 需要你 1", hintFull: true, showState: false, keepTrailing: true };
-  it("keeps its counts visible on hover and gives the ⋯ an in-flow slot instead of an overlay", () => {
+  it("keeps its counts visible and smoothly shifts them left on hover while revealing ⋯ at R0", () => {
     const html = renderToStaticMarkup(<SessionRow {...props} active={false} />);
     // the direction's name stays in the row even with no second line; the menu never replaces it
     expect(html).toContain("增长");
-    // the counts never carry the hover-hiding class
+    // the counts stay visible on hover and smoothly shift left to clear the ⋯ overlay (#6214)
     const counts = html.match(/<span[^>]*>进行中 1 · 需要你 1<\/span>/)![0];
-    expect(counts).not.toContain("group-hover/row:invisible");
-    // the ⋯ is an in-flow fader, not an absolute overlay covering the words
-    const button = html.match(/<button [^>]*aria-label="Agent 操作"[^>]*>/)![0];
-    expect(button).toContain("opacity-0 group-hover/row:opacity-100");
-    expect(button).not.toContain("absolute");
-    // and the anchor reserves no overlay room of its own
-    expect(link(html)).toMatch(/pr-1\b/);
+    expect(counts).not.toContain("group-hover/row:opacity-0");
+    expect(counts).toContain("group-hover/row:mr-7");
+    // the ⋯ sits in an absolute overlay at R0 with no static inline slot reserving empty space at rest
+    const overlay = html.match(/<span data-row-more-overlay="true" class="([^"]*)"/)?.[1] ?? "";
+    expect(overlay).toContain("absolute");
+    expect(overlay).toContain("opacity-0");
+    expect(overlay).toContain("group-hover/row:opacity-100");
+    expect(overlay).not.toContain("sidebar-row-more-overlay");
+    // and the anchor reserves no static overlay room of its own
+    expect(link(html)).toMatch(/pr-0\b/);
   });
   it("draws its name once, with or without a second line (it read 「Per… Per…」 in a narrow sidebar)", () => {
     const named = { ...props, label: "Persona 产品" };
@@ -380,10 +393,14 @@ describe("a 常驻 lead row (#6214 keepTrailing)", () => {
     const busy = { ...named, showState: true, s: { ...lead, last_text: "整理了三条进展" } };
     expect(renderToStaticMarkup(<SessionRow {...busy} active={false} />).match(/>Persona 产品</g)).toHaveLength(1);
   });
-  it("an ordinary row still overlays its ⋯ and hides its tail on hover", () => {
+  it("an ordinary row overlays its ⋯ transparently without a double-alpha scrim and fades its tail on hover", () => {
     const html = renderToStaticMarkup(<SessionRow {...rowProps} active={false} />);
-    expect(more(html)).toMatch(/class="[^"]*\bhidden\b/);
-    expect(more(html)).toContain("absolute");
+    const overlay = html.match(/<span data-row-more-overlay="true" class="([^"]*)"/)?.[1] ?? "";
+    expect(overlay).toContain("absolute");
+    expect(overlay).not.toContain("sidebar-row-more-overlay");
+    expect(overlay).toContain("opacity-0");
+    expect(overlay).toContain("group-hover/row:opacity-100");
+    expect(more(html)).toContain("size-6");
   });
 });
 

@@ -33,7 +33,7 @@ import { sidebarLeaders } from "../../sidebar-persona-order";
 import { conversationDirectionCounts, directionExternal, directionHint, directionLabel, useDirectionNames, useLeaderCounts } from "../../../lib/direction-names";
 import { conversationDirections, hasConversationHomes, hasDirectionChildren, secretaryDirection, useDirectionTree } from "../../../lib/direction-tree";
 import { useSidebarConversationTreeEnabled } from "../../../lib/sidebar-conversation-tree";
-import { DirectionDragGrip, resolveSidebarDirections, sidebarConversations, SidebarConversationRow, SidebarDirectionRow, SidebarDirectionsSection, SidebarMainChatTasks, type DirectionDragHeaderProps, type SidebarDirectionEntry } from "../../SidebarDirections";
+import { resolveSidebarDirections, sidebarConversations, SidebarConversationRow, SidebarDirectionRow, SidebarDirectionsSection, SidebarMainChatTasks, type DirectionDragHeaderProps, type SidebarDirectionEntry } from "../../SidebarDirections";
 import { conversationPage } from "../../../lib/conversation-page";
 import { href, navigate, onLinkClick, routePath, showsSession, type Route } from "../../../lib/router";
 import { useScrollMemory } from "../../../lib/scroll-memory";
@@ -604,7 +604,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
     }
     const draw = (leading?: React.ReactNode) => {
       const row = chatRow(c, false, { leading, pinned, noNativeDrag });
-      return dragHeaderProps ? <div data-direction-drag-handle={c.session_id} {...dragHeaderProps}><DirectionDragGrip />{row}</div> : row;
+      return dragHeaderProps ? <div data-direction-drag-handle={c.session_id} {...dragHeaderProps}>{row}</div> : row;
     };
     return conversationTreeEnabled || reserveSlot
       ? <SidebarConversationRow key={c.session_id} id={c.session_id} name={conversationTitle(c)} node={conversationTreeEnabled ? conversationTrees.get(c.session_id) : undefined} reserveSlot={reserveSlot} isHiddenFiledSession={isHiddenFiledSession} reg={reg} hover={hover} go={go} onNavigate={onNavigate} row={draw} />

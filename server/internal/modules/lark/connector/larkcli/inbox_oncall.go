@@ -3,9 +3,9 @@ package larkcli
 import (
 	"context"
 	"encoding/json"
-	"sort"
 	"strings"
 
+	"github.com/nwverse/persona/server/extensions/lark/formats"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	adapter "github.com/nwverse/persona/server/internal/modules/lark/larkcli"
@@ -326,43 +326,12 @@ func parseInteractiveCardOncall(root any) (connectorwire.OncallSeverity, string)
 		return "", ""
 	}
 
-	// 2. Walk structured card elements in sorted key order so severity parsing never depends on Go map iteration order (R8).
-	// When the header carries no severity and the body declares multiple conflicting severities (e.g. P2 field + P0 button),
+	// 2. Scan visible body lines in deterministic slice order (ignoring interactive buttons/hidden keys).
+	// When the header carries no severity and the body declares multiple conflicting severities,
 	// fail safe by keeping the lowest severity (P2/P3 suppresses alerting; P0+P1 downgrades to P1) (L-5).
 	bodyHadSeverity := false
 	bodySuppressed := false
-	var walk func(v any)
-	walk = func(v any) {
-		if resolved {
-			return
-		}
-		switch x := v.(type) {
-		case map[string]any:
-			for _, key := range []string{"content", "text"} {
-				if s, ok := x[key].(string); ok {
-					scanStructuredCardLines(s, headerHadSeverity, &bodyHadSeverity, &bodySuppressed, &sev, &ticket, &resolved)
-				}
-			}
-			keys := make([]string, 0, len(x))
-			for k := range x {
-				if k != "header" {
-					keys = append(keys, k)
-				}
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				walk(x[k])
-			}
-		case []any:
-			for _, item := range x {
-				walk(item)
-			}
-		}
-	}
-	walk(m["elements"])
-	if body, ok := m["body"]; ok {
-		walk(body)
-	}
+	scanStructuredCardLines(formats.ExtractCardBodyText(m), headerHadSeverity, &bodyHadSeverity, &bodySuppressed, &sev, &ticket, &resolved)
 	if resolved || bodySuppressed {
 		return "", ""
 	}

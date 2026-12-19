@@ -135,12 +135,12 @@ function makePlacements(overrides: UIPlacementBucket[] = [], choices?: UIPlaceme
 }
 
 describe("projectSidebarConversations scoped indentation (#28869 Phase 13-3B)", () => {
-  it("returns default 3u / 6u / disclosure when placements or indent override are absent", () => {
+  it("returns default 0u / 0u / disclosure when placements or indent override are absent", () => {
     expect(projectSidebarConversations(undefined, "regular").indent).toBe(DEFAULT_SIDEBAR_CONVERSATION_INDENT);
     const snap = makePlacements();
     expect(projectSidebarConversations(snap, "regular").indent).toEqual({
-      heading_units: 3,
-      row_units: 6,
+      heading_units: 0,
+      row_units: 0,
       anchor: "disclosure",
     });
   });
@@ -184,7 +184,7 @@ describe("projectSidebarConversations scoped indentation (#28869 Phase 13-3B)", 
     });
     expect(projectSidebarConversations(snap, "compact").indent).toEqual({
       heading_units: 2,
-      row_units: 6,
+      row_units: 0,
       anchor: "dot",
     });
   });
@@ -235,7 +235,7 @@ describe("Sidebar real conversation indent grid DOM & CSS contract", () => {
     state.directionTree = null;
   });
 
-  it("applies default 3u / 6u / disclosure CSS variables and preserves .sidebar-indent containers", () => {
+  it("applies default 0u / 0u / disclosure CSS variables and preserves .sidebar-indent containers", () => {
     state.placements = makePlacements();
     act(() => {
       root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
@@ -244,8 +244,8 @@ describe("Sidebar real conversation indent grid DOM & CSS contract", () => {
     const container = host.querySelector<HTMLElement>("[data-conv-indent]")!;
     expect(container).not.toBeNull();
     expect(container.dataset.convIndent).toBe("disclosure");
-    expect(container.style.getPropertyValue("--conv-heading-u")).toBe("3");
-    expect(container.style.getPropertyValue("--conv-row-u")).toBe("6");
+    expect(container.style.getPropertyValue("--conv-heading-u")).toBe("0");
+    expect(container.style.getPropertyValue("--conv-row-u")).toBe("0");
     expect(container.classList.contains("sidebar-indent")).toBe(true);
     expect(container.querySelectorAll("[data-conv-heading]").length).toBeGreaterThanOrEqual(3);
     expect(container.querySelectorAll("[data-conv-rows]").length).toBeGreaterThanOrEqual(3);
@@ -441,7 +441,8 @@ describe("Sidebar real conversation indent grid DOM & CSS contract", () => {
     const css = readFileSync(resolve(__dirname, "../styles.css"), "utf8");
     expect(css).toContain("--space-indent-unit: 4px;");
     expect(css).toContain("--sidebar-indent: calc(var(--space-indent-unit) * 3);");
-    expect(css).toContain('[data-conv-indent="dot"] { --conv-row-indent: max(var(--sidebar-indent), calc(var(--space-indent-unit) * var(--conv-row-u, 6))); }');
+    expect(css).toContain('[data-conv-rows] { padding-inline-start: var(--conv-row-indent, 0px); }');
+    expect(css).toContain('[data-conv-indent="dot"] { --conv-row-indent: max(var(--sidebar-indent), calc(var(--space-indent-unit) * var(--conv-row-u, 0))); }');
     expect(css).toContain('[data-conv-indent="dot"] [data-conv-leading] { width: auto; margin-inline-start: calc(var(--sidebar-indent) * -1); }');
     expect(css).toContain('[data-conv-indent="dot"] .sidebar-conversation-children');
   });

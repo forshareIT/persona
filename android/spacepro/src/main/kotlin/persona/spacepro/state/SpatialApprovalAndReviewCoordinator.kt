@@ -13,6 +13,7 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.SessionReviewRequest
 import persona.core.contracts.SessionReviewStateResponse
 import persona.core.contracts.api.ChatTransport
+import persona.core.contracts.api.InteractionGoneException
 import persona.core.contracts.api.ReviewApi
 import persona.core.domain.answer.AnswerAction
 import persona.core.domain.answer.AnswerBuilder
@@ -431,6 +432,7 @@ internal class SpatialApprovalAndReviewCoordinator(
                 throw err
             } catch (err: Exception) {
                 val failure = HubFailure.from(err)
+                val goneRefusal = err is InteractionGoneException || failure.status == 410
                 val voiceGateRefusal = OutboundSenderRules.isVoiceGateError(failure.status, failure.code, failure.message)
                 val senderRefusal = OutboundSenderRules.isPermissionSenderError(failure.status, failure.code, failure.message)
                 val shouldResetAck = OutboundSenderRules.isApprovedTextMismatchError(failure.status, failure.code, failure.message) ||
@@ -456,7 +458,7 @@ internal class SpatialApprovalAndReviewCoordinator(
                         }
                     }
                 }
-                if (voiceGateRefusal || senderRefusal) {
+                if (goneRefusal || voiceGateRefusal || senderRefusal) {
                     try {
                         val refreshed = transport.interactions()
                         synchronized(hubStorageLock) {

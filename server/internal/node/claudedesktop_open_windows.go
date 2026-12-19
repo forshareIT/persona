@@ -3,8 +3,8 @@ package node
 import (
 	"context"
 	"errors"
-	"strings"
 
+	"github.com/nwverse/persona/server/internal/agentexec/claude/desktop"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -28,11 +28,7 @@ func openClaudeDesktopLink(ctx context.Context, link string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	const prefix = "claude://claude.ai/epitaxy/local_"
-	const resume = "claude://resume?session="
-	valid := strings.HasPrefix(link, prefix) && validID(strings.TrimPrefix(link, prefix))
-	valid = valid || strings.HasPrefix(link, resume) && validID(strings.TrimPrefix(link, resume))
-	if !valid {
+	if !desktop.ValidSessionLink(link) {
 		return errors.New("invalid Claude desktop session link")
 	}
 	if !claudeDesktopLinkRegistered() {

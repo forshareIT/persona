@@ -145,7 +145,11 @@ func raw(st interface{ Raw(string) ([]byte, bool) }, key string) string {
 
 func TestDisplaySettingsRoutesAreServed(t *testing.T) {
 	_, h := newPrefs(t, &platformtest.MemStore{})
-	want := []string{"POST /api/v1/sessions/{mid}/{sid}/unread-promote", "GET " + displayPath, "PUT " + displayPath}
+	want := []string{
+		"POST /api/v1/sessions/{mid}/{sid}/unread-promote",
+		"POST /api/v1/sessions/{mid}/{sid}/unread-delivery",
+		"GET " + displayPath, "PUT " + displayPath,
+	}
 	if got := h.Patterns(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("patterns %v, want %v", got, want)
 	}

@@ -29,6 +29,10 @@ type InboxConnector struct {
 	RuleTier string `json:"rule_tier,omitempty"`
 	// OwnerAssigned preserves a source-verified responsibility card's sender-mute exception.
 	OwnerAssigned bool `json:"owner_assigned,omitempty"`
+	// ContentCoverage classifies how much of the newest message's visible content was extracted.
+	ContentCoverage connectorwire.ContentCoverage `json:"content_coverage,omitempty"`
+	// ContentCoverageReason gives a short machine code when ContentCoverage is partial or opaque.
+	ContentCoverageReason string `json:"content_coverage_reason,omitempty"`
 	// Oncall preserves structured oncall metadata from a trusted built-in Feishu card.
 	Oncall *connectorwire.OncallSignal `json:"oncall,omitempty"`
 	// OncallCandidate preserves an observed P0/P1 card sender for Settings pre-fill only.

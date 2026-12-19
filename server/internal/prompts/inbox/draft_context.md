@@ -1,6 +1,10 @@
 {{with .Background}}{{if eq $.Language "日本語"}}
 
 <persona-context kind="context" title="返信下書き用の内部背景（非公開メモ。事実確認と口調合わせにのみ使用し、そのまま引用や漏洩をしない）">
+{{- if or (eq $.Item.ContentCoverage "partial") (eq $.Item.ContentCoverage "opaque")}}
+## 未検証の背景（現在のメッセージの事実ではない）
+現在のメッセージの可視内容は不完全（{{ctx $.Item.ContentCoverage}}）です。以下の知識ベース・タスク・過去履歴は未検証の背景にすぎず、過去のチケット番号・インシデント番号・サービス名・リンク・重大度を今回の出来事の事実として返信に含めないでください。
+{{- end}}
 {{- if or .Now .ReplyTarget .ReplyTo}}
 ## 返信対象
 {{- with .Now}}
@@ -51,6 +55,10 @@
 </persona-context>{{else if $.Language}}
 
 <persona-context kind="context" title="Internal background for drafting (private reference only; use for facts, role boundaries and tone; never leak or quote private notes)">
+{{- if or (eq $.Item.ContentCoverage "partial") (eq $.Item.ContentCoverage "opaque")}}
+## Unverified background (NOT facts about this message)
+The current message's visible content is incomplete ({{ctx $.Item.ContentCoverage}}). Everything below from the knowledge base, tasks, or earlier history is unverified background only — never bind historical ticket/incident/order IDs, service names, URLs, or severities as facts about this message.
+{{- end}}
 {{- if or .Now .ReplyTarget .ReplyTo}}
 ## Reply target
 {{- with .Now}}
@@ -101,6 +109,10 @@ Recent timeline:
 </persona-context>{{else}}
 
 <persona-context kind="context" title="起草回复的内部背景（仅供核对事实、分工和口吻，严禁外泄不适合对方知道的私密信息）">
+{{- if or (eq $.Item.ContentCoverage "partial") (eq $.Item.ContentCoverage "opaque")}}
+## 未核实背景（不是当前消息的事实）
+当前消息的可见正文不完整（{{ctx $.Item.ContentCoverage}}）。以下来自知识库、任务或更早会话的历史记录仅为未核实背景，绝不可把其中的历史工单号、事件编号、服务名、链接或告警级别当作本条消息的事实。
+{{- end}}
 {{- if or .Now .ReplyTarget .ReplyTo}}
 ## 当前回复目标
 {{- with .Now}}

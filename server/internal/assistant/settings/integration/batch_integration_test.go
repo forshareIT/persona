@@ -259,11 +259,23 @@ func awaitBatchCard(t *testing.T, hub *batchTestHub) proto.Interaction {
 	}
 }
 
+func tryAnswerCard(ctx context.Context, s *assistant.Service, cardID string, allow bool) error {
+	raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
+	_, err := s.Action(ctx, assistant.Action{Op: "answer", InteractionID: cardID, Answer: raw})
+	return err
+}
+
 func answerCard(t *testing.T, ctx context.Context, s *assistant.Service, cardID string, allow bool) {
 	t.Helper()
-	raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-	if _, err := s.Action(ctx, assistant.Action{Op: "answer", InteractionID: cardID, Answer: raw}); err != nil {
+	if err := tryAnswerCard(ctx, s, cardID, allow); err != nil {
 		t.Fatalf("answer card %s: %v", cardID, err)
+	}
+}
+
+func answerCardExpectEnded(t *testing.T, ctx context.Context, s *assistant.Service, cardID string, allow bool) {
+	t.Helper()
+	if err := tryAnswerCard(ctx, s, cardID, allow); err == nil {
+		t.Fatalf("answer card %s: expected terminal not-pending error, got nil", cardID)
 	}
 }
 
@@ -784,7 +796,7 @@ func TestPersonaSettingsBatchBindingsAgentNewAndMultiTierAtomicApply(t *testing.
 		}
 		return map[string]any{"action": "set", "key": "model_profiles.tiers", "value": v}
 	}
-	runBatchApproved := func(changes []map[string]any, checkCard func(proto.Interaction)) proto.ToolResult {
+	runBatchApproved := func(changes []map[string]any, checkCard func(proto.Interaction), expectEnded ...bool) proto.ToolResult {
 		t.Helper()
 		done := make(chan proto.ToolResult, 1)
 		go func() {
@@ -794,7 +806,11 @@ func TestPersonaSettingsBatchBindingsAgentNewAndMultiTierAtomicApply(t *testing.
 		if checkCard != nil {
 			checkCard(card)
 		}
-		answerCard(t, ctx, s, card.ID, true)
+		if slices.Contains(expectEnded, true) {
+			answerCardExpectEnded(t, ctx, s, card.ID, true)
+		} else {
+			answerCard(t, ctx, s, card.ID, true)
+		}
 		return <-done
 	}
 
@@ -874,7 +890,7 @@ func TestPersonaSettingsBatchBindingsAgentNewAndMultiTierAtomicApply(t *testing.
 		if err := store.PutSetting(ctx, models.ModelProfilesKey, cur); err != nil {
 			t.Fatal(err)
 		}
-	})
+	}, true)
 	if res.IsError || !strings.Contains(res.Content[0].Text, "fresh approval") {
 		t.Fatalf("stale=%+v", res)
 	}

@@ -28,5 +28,9 @@
   "mode_bypass": "全部放行",
   "mode_plan": "继续出方案",
   "by_assistant": "助手代答：{answer}",
-  "by_assistant_because": "助手代答：{answer}，因为{reason}"
+  "by_assistant_because": "助手代答：{answer}，因为{reason}",
+  "ended_stale": "未执行（审批已失效）",
+  "ended_not_applied": "未执行",
+  "ended_caller_gone": "未执行（发起方已停止等待）",
+  "ended_failed": "执行失败"
 }

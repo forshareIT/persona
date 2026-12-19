@@ -198,7 +198,7 @@ func (s *Service) endNodeInteraction(p nodeInteractionEnd, status, preparedText 
 			}
 			// Once the hook has released its turn, transport cancellation and
 			// terminal dismissal cannot take the decision away from the owner.
-			s.endPreparedIfBy(live, status, preparedText, func(a *preparedApproval) bool {
+			s.endPreparedIfBy(live, status, "", preparedText, func(a *preparedApproval) bool {
 				return !ix.Detachable || !a.waiting
 			}, by)
 			return

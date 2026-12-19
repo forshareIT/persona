@@ -26,6 +26,7 @@ import { DeviceFeatures, DeviceVoiceLine, DeviceVoiceRun, deviceFeatures } from 
 import { SpeechSetupSheet } from './SpeechSetupSheet';
 import { Decision, ResourceRow, Wire } from '../models/Wire';
 import { Haptics } from '../platform/Haptics';
+import { HttpFailure } from '../platform/HubTransport';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 
 @ComponentV2
@@ -262,7 +263,11 @@ export struct VoiceBar {
         const res = Wire.payload(['approve', 'feedback'], [false, action.feedback]);
         this.model.repo().call('/api/v1/interactions/' + encodeURIComponent(action.cardId) + '/resolve', 'POST', res)
           .then(() => this.model.refreshDecisions())
-          .catch(() => {});
+          .catch((error: Error) => {
+            if (error instanceof HttpFailure && error.status === 410) {
+              this.model.refreshDecisions().catch(() => {});
+            }
+          });
       }
       return;
     }

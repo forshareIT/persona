@@ -1,9 +1,7 @@
 package node
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,11 +9,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -27,85 +24,25 @@ import (
 //  2. If /v1/models is unreachable, fall back to static inferenceModels entries from the active profile.
 //  3. When no configLibrary profile is active (first-party Claude Desktop login), ask the desktop CLI (or PATH claude)
 //     via headless claudeModelList.
+//
+// The config parsing, fingerprinting and model mapping live in
+// agentexec/claude/desktop; this file keeps the node cache, HTTP transport,
+// credential handling and the headless CLI probe.
 
-var desktopProfileIDRe = lazyre.New(`^[A-Za-z0-9-]+$`)
+var desktopGatewayModelsTimeout = desktop.GatewayModelsTimeout
 
-var desktopGatewayModelsTimeout = 5 * time.Second
+// desktopAppConfig is the active gateway profile; the core owns its fields.
+type desktopAppConfig = desktop.AppConfig
 
-type desktopConfigMeta struct {
-	AppliedID string `json:"appliedId"`
+// activeDesktopAppConfig returns the active configLibrary gateway profile.
+func activeDesktopAppConfig(dirs []string) (desktopAppConfig, string, bool) {
+	return desktop.ActiveAppConfig(dirs)
 }
 
-type desktopConfiguredModel struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	LabelOverride string `json:"labelOverride"`
-}
-
-type desktopAppConfig struct {
-	BaseURL string                   `json:"inferenceGatewayBaseUrl"`
-	APIKey  string                   `json:"inferenceGatewayApiKey"`
-	Models  []desktopConfiguredModel `json:"inferenceModels"`
-}
-
-func (c desktopAppConfig) findModel(id string) (desktopConfiguredModel, bool) {
-	for _, m := range c.Models {
-		if cmp.Or(m.ID, m.Name) == id {
-			return m, true
-		}
-	}
-	return desktopConfiguredModel{}, false
-}
-
-// activeDesktopAppConfig returns the active configLibrary gateway profile across Claude Desktop's app directories,
-// preferring the most recently updated _meta.json when both Claude and Claude-3p exist.
-func activeDesktopAppConfig(dirs []string) (cfg desktopAppConfig, fingerprint string, ok bool) {
-	var newest time.Time
-	for _, dir := range dirs {
-		lib := filepath.Join(dir, "configLibrary")
-		metaPath := filepath.Join(lib, "_meta.json")
-		metaInfo, err := os.Stat(metaPath)
-		if err != nil {
-			continue
-		}
-		b, err := os.ReadFile(metaPath)
-		if err != nil {
-			continue
-		}
-		var meta desktopConfigMeta
-		if json.Unmarshal(b, &meta) != nil || !desktopProfileIDRe.MatchString(meta.AppliedID) {
-			continue
-		}
-		cfgPath := filepath.Join(lib, meta.AppliedID+".json")
-		cfgInfo, err := os.Stat(cfgPath)
-		if err != nil {
-			continue
-		}
-		cb, err := os.ReadFile(cfgPath)
-		if err != nil {
-			continue
-		}
-		var parsed desktopAppConfig
-		if json.Unmarshal(cb, &parsed) != nil {
-			continue
-		}
-		parsed.BaseURL = strings.TrimSpace(parsed.BaseURL)
-		parsed.APIKey = strings.TrimSpace(parsed.APIKey)
-		if parsed.BaseURL == "" || parsed.APIKey == "" {
-			continue
-		}
-		modAt := metaInfo.ModTime()
-		if cfgInfo.ModTime().After(modAt) {
-			modAt = cfgInfo.ModTime()
-		}
-		if !ok || !modAt.Before(newest) {
-			newest = modAt
-			cfg = parsed
-			fingerprint = fmt.Sprintf("%s:%s:%d:%d", dir, meta.AppliedID, metaInfo.ModTime().UnixNano(), cfgInfo.ModTime().UnixNano())
-			ok = true
-		}
-	}
-	return cfg, fingerprint, ok
+// staticDesktopProfileModels maps a profile's configured models for the
+// gateway-unreachable fallback.
+func staticDesktopProfileModels(cfg desktopAppConfig) []proto.AgentModel {
+	return desktop.StaticProfileModels(cfg)
 }
 
 func desktopClaudeExecutable(home string) (string, error) {
@@ -169,8 +106,8 @@ func (n *Node) fetchDesktopProfileModels(ctx context.Context, cfg desktopAppConf
 }
 
 func (n *Node) queryDesktopGatewayModels(ctx context.Context, cfg desktopAppConfig) []proto.AgentModel {
-	base := strings.TrimRight(cfg.BaseURL, "/")
-	if base == "" || cfg.APIKey == "" {
+	base := strings.TrimRight(cfg.BaseURL(), "/")
+	if base == "" || cfg.APIKey() == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), desktopGatewayModelsTimeout)
@@ -179,8 +116,9 @@ func (n *Node) queryDesktopGatewayModels(ctx context.Context, cfg desktopAppConf
 	if err != nil {
 		return nil
 	}
-	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-	req.Header.Set("x-api-key", cfg.APIKey)
+	apiKey := cfg.APIKey()
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("x-api-key", apiKey)
 	req.Header.Set("anthropic-version", "2023-06-01")
 	req.Header.Set("User-Agent", "claude-desktop")
 	env := map[string]string{}
@@ -199,87 +137,11 @@ func (n *Node) queryDesktopGatewayModels(ctx context.Context, cfg desktopAppConf
 		n.logf("launcher %s: desktop gateway model list answered %d", claudeDesktopLauncher, resp.StatusCode)
 		return nil
 	}
-	var body struct {
-		Data []struct {
-			ID            string `json:"id"`
-			DisplayName   string `json:"display_name"`
-			Description   string `json:"description"`
-			FamilyDefault bool   `json:"is_family_default"`
-			FamilyTier    string `json:"anthropic_family_tier"`
-			Reasoning     []struct {
-				Effort string `json:"effort"`
-			} `json:"supported_reasoning_levels"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&body); err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
 		return nil
 	}
-	var out []proto.AgentModel
-	defaultIdx := -1
-	for _, m := range body.Data {
-		if m.ID == "" {
-			continue
-		}
-		entry, configured := cfg.findModel(m.ID)
-		if len(cfg.Models) > 0 && !configured {
-			continue
-		}
-		var efforts []string
-		for _, r := range m.Reasoning {
-			if slices.Contains(proto.EffortLevels, r.Effort) && !slices.Contains(efforts, r.Effort) {
-				efforts = append(efforts, r.Effort)
-			}
-		}
-		defEffort := ""
-		if len(efforts) > 0 {
-			defEffort = efforts[0]
-			if slices.Contains(efforts, "high") {
-				defEffort = "high"
-			}
-		}
-		label := cmp.Or(strings.TrimSpace(entry.LabelOverride), strings.TrimSpace(m.DisplayName), m.ID)
-		if defaultIdx < 0 && m.FamilyDefault && m.FamilyTier == "opus" {
-			defaultIdx = len(out)
-		}
-		out = append(out, proto.AgentModel{
-			ID:            m.ID,
-			Name:          label,
-			Description:   strings.TrimSpace(m.Description),
-			Efforts:       efforts,
-			DefaultEffort: defEffort,
-		})
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	if defaultIdx < 0 {
-		defaultIdx = 0
-	}
-	out[defaultIdx].Default = true
-	return out
-}
-
-func staticDesktopProfileModels(cfg desktopAppConfig) []proto.AgentModel {
-	out := make([]proto.AgentModel, 0, len(cfg.Models))
-	seen := map[string]bool{}
-	for _, m := range cfg.Models {
-		id := strings.TrimSpace(cmp.Or(m.ID, m.Name))
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		label := cmp.Or(strings.TrimSpace(m.LabelOverride), strings.TrimSpace(m.Name), id)
-		out = append(out, proto.AgentModel{
-			ID:            id,
-			Name:          label,
-			Efforts:       slices.Clone(proto.EffortLevels),
-			DefaultEffort: "high",
-		})
-	}
-	if len(out) > 0 {
-		out[0].Default = true
-	}
-	return out
+	return desktop.MapGatewayModels(body, cfg)
 }
 
 func (n *Node) listDesktopCLIModels(ctx context.Context) ([]proto.AgentModel, error) {

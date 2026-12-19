@@ -6,19 +6,18 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-type claudeTakeovers struct {
-	mu    sync.Mutex
-	plans map[string]claudeTakeoverPlan
-}
+// claudeTakeovers is the token -> plan handoff book; its mutex, expiry and
+// one-shot semantics live in agentexec/claude.TakeoverBook.
+type claudeTakeovers = claude.TakeoverBook[claudeTakeoverPlan]
 
 type claudeTakeoverSource struct {
 	path    string
@@ -28,10 +27,8 @@ type claudeTakeoverSource struct {
 }
 
 type claudeTakeoverPlan struct {
-	id      string
-	source  claudeTakeoverSource
-	writer  claudeTakeoverWriter
-	expires time.Time
+	source claudeTakeoverSource
+	writer claudeTakeoverWriter
 }
 
 func claudeTakeoverRefusal(key string) error {
@@ -74,13 +71,7 @@ func (n *Node) claudeTakeoverRow(s *proto.Session) {
 	s.Capabilities = &caps
 }
 
-func claudeTranscriptProfile(path string) string {
-	projects := filepath.Dir(filepath.Dir(path))
-	if !filepath.IsAbs(path) || filepath.Base(projects) != "projects" {
-		return ""
-	}
-	return filepath.Dir(projects)
-}
+func claudeTranscriptProfile(path string) string { return claude.TranscriptProfile(path) }
 
 // Claude looks up --resume in the project directory of the original working directory. A later shell cd is not enough.
 func claudeTranscriptCwd(path string, dirs ...string) string {
@@ -163,18 +154,7 @@ func (n *Node) prepareClaudeTakeover(ctx context.Context, id string) (*proto.Cla
 	}
 	writer.fillResume(&src.resume)
 	p.Token = newUUID()
-	now := time.Now()
-	n.claudeTakeovers.mu.Lock()
-	defer n.claudeTakeovers.mu.Unlock()
-	if n.claudeTakeovers.plans == nil {
-		n.claudeTakeovers.plans = make(map[string]claudeTakeoverPlan)
-	}
-	for token, old := range n.claudeTakeovers.plans {
-		if now.After(old.expires) || old.id == id {
-			delete(n.claudeTakeovers.plans, token)
-		}
-	}
-	n.claudeTakeovers.plans[p.Token] = claudeTakeoverPlan{id: id, source: src, writer: writer, expires: now.Add(takeoverPlanTTL)}
+	n.claudeTakeovers.Put(p.Token, id, claudeTakeoverPlan{source: src, writer: writer}, time.Now(), takeoverPlanTTL)
 	return p, nil
 }
 
@@ -183,13 +163,10 @@ func (n *Node) commitClaudeTakeover(ctx context.Context, id, token string, confi
 		return nil, claudeTakeoverRefusal("confirmation_required")
 	}
 	defer n.execution().Recovery().Take(id)()
-	n.claudeTakeovers.mu.Lock()
-	p, ok := n.claudeTakeovers.plans[token]
-	if ok && p.id == id {
-		delete(n.claudeTakeovers.plans, token) // A confirmation authorizes at most one attempt.
-	}
-	n.claudeTakeovers.mu.Unlock()
-	if !ok || p.id != id || time.Now().After(p.expires) {
+	// The book removes an id-matching token at once (one confirmation, one
+	// attempt) and reports expiry for a missing, mismatched or stale plan.
+	p, ok := n.claudeTakeovers.Take(token, id, time.Now())
+	if !ok {
 		return nil, claudeTakeoverRefusal("expired")
 	}
 	defer n.resumeTurn(ctx, id)()

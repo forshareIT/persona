@@ -3,7 +3,9 @@ package lark
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -599,5 +601,367 @@ func TestSubmitQuestionFromCardRespectsCtxCancelAndChatID(t *testing.T) {
 	}
 	if got, _ := notes[0]["chat_id"].(string); got != "oc_group_123" {
 		t.Fatalf("late error note chat_id = %q, want oc_group_123", got)
+	}
+}
+
+func TestCardActionNonAppliedReceiptsSeparateACKFromOutcome(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	ix := proto.Interaction{
+		ID:        "ix_msg_send_stale",
+		MachineID: "server",
+		SessionID: "s1",
+		Kind:      proto.IxPermission,
+		ToolName:  "message_send",
+		Summary:   "Send update to group",
+		CreatedAt: now,
+	}
+	cases := []struct {
+		name      string
+		lang      i18n.Lang
+		status    assistantwire.InteractionResolveStatus
+		reason    assistantwire.InteractionResolveReason
+		wantToast string
+		wantText  string
+		wantCheck bool
+	}{
+		{
+			name:      "stale_zh",
+			lang:      i18n.ZhHans,
+			status:    assistantwire.InteractionResolveStatusCancelled,
+			reason:    assistantwire.InteractionResolveReasonStale,
+			wantToast: "warning",
+			wantText:  "未执行（审批已失效）",
+			wantCheck: false,
+		},
+		{
+			name:      "not_applied_en",
+			lang:      i18n.En,
+			status:    assistantwire.InteractionResolveStatusCancelled,
+			reason:    assistantwire.InteractionResolveReasonNotApplied,
+			wantToast: "warning",
+			wantText:  "Not applied",
+			wantCheck: false,
+		},
+		{
+			name:      "caller_gone_ja",
+			lang:      i18n.Ja,
+			status:    assistantwire.InteractionResolveStatusCancelled,
+			reason:    assistantwire.InteractionResolveReasonCallerGone,
+			wantToast: "warning",
+			wantText:  "未実行（呼び出し元の待機が終了しました）",
+			wantCheck: false,
+		},
+		{
+			name:      "expired_en",
+			lang:      i18n.En,
+			status:    assistantwire.InteractionResolveStatusExpired,
+			wantToast: "warning",
+			wantText:  "This card has expired",
+			wantCheck: false,
+		},
+		{
+			name:      "cancelled_zh",
+			lang:      i18n.ZhHans,
+			status:    assistantwire.InteractionResolveStatusCancelled,
+			wantToast: "warning",
+			wantText:  "这张卡片已经撤回了",
+			wantCheck: false,
+		},
+		{
+			name:      "resolved_elsewhere_en",
+			lang:      i18n.En,
+			status:    assistantwire.InteractionResolveStatusResolved,
+			wantToast: "info",
+			wantText:  "Already handled",
+			wantCheck: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHub()
+			var ended atomic.Bool
+			f.answerApp(assistantwire.AppInteractions, InteractionsGet, func(json.RawMessage) (any, error) {
+				if ended.Load() {
+					return map[string]any{"ok": false, "status": string(tc.status)}, nil
+				}
+				return map[string]any{"ok": true, "interaction": ix}, nil
+			})
+			s := newTestService(t, f)
+			s.lang = string(tc.lang)
+			s.ch().answerStatus = tc.status
+			s.ch().answerReason = tc.reason
+			s.ch().answer = func(string, proto.Resolution) (bool, error) {
+				ended.Store(true)
+				return false, nil
+			}
+			c := s.chat()
+			b := c.fbot()
+			b.mu.Lock()
+			c.loadBotLocked(context.Background())
+			c.keepBotCardLocked(ix.ID, &botCard{MessageID: "om_card_1", Ix: ix})
+			b.mu.Unlock()
+
+			values := map[string]any{"a": "ix", "id": ix.ID, "allow": "1", "created_at": now.Format(time.RFC3339Nano)}
+			resp, err := c.FeishuAction(context.Background(), FeishuAction{Event: makeCardActionEvent(t, values, nil), Action: "owner"})
+			if err != nil {
+				t.Fatalf("platform callback must return nil error (200 ACK), got %v", err)
+			}
+			if resp == nil || resp.Toast == nil {
+				t.Fatalf("expected non-nil CardResponse with toast, got %+v", resp)
+			}
+			if resp.Toast.Type != tc.wantToast || resp.Toast.Type == "success" {
+				t.Fatalf("toast type = %q, want %q (never success)", resp.Toast.Type, tc.wantToast)
+			}
+			if resp.Toast.Content != tc.wantText {
+				t.Fatalf("toast content = %q, want %q", resp.Toast.Content, tc.wantText)
+			}
+			if strings.Contains(resp.Toast.Content, "Allowed") || strings.Contains(resp.Toast.Content, "已允许") {
+				t.Fatalf("non-applied toast falsely claimed allow: %q", resp.Toast.Content)
+			}
+			if resp.Card == nil {
+				t.Fatal("expected updated closed card in callback response")
+			}
+			cardJSON, _ := json.Marshal(resp.Card)
+			js := string(cardJSON)
+			if strings.Contains(js, "Allowed") || strings.Contains(js, "已允许") {
+				t.Fatalf("closed card falsely claimed allow: %s", js)
+			}
+			if hasCheck := strings.Contains(js, "✓"); hasCheck != tc.wantCheck {
+				t.Fatalf("closed card checkmark = %v, want %v; card=%s", hasCheck, tc.wantCheck, js)
+			}
+			if !tc.wantCheck && !strings.Contains(js, tc.wantText) {
+				t.Fatalf("closed card missing non-applied text %q: %s", tc.wantText, js)
+			}
+		})
+	}
+}
+
+func TestCardActionAsyncTimeoutNonAppliedOutcomeAndFallbackNote(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	ix := proto.Interaction{
+		ID:        "ix_async_stale",
+		MachineID: "server",
+		SessionID: "s1",
+		Kind:      proto.IxPermission,
+		ToolName:  "message_send",
+		Summary:   "Send async update",
+		CreatedAt: now,
+	}
+	for _, failCardUpdate := range []bool{false, true} {
+		name := "update_card_ok"
+		if failCardUpdate {
+			name = "update_card_fallback_note"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFakeHub()
+			var ended atomic.Bool
+			f.answerApp(assistantwire.AppInteractions, InteractionsGet, func(json.RawMessage) (any, error) {
+				if ended.Load() {
+					return map[string]any{"ok": false, "status": "cancelled"}, nil
+				}
+				return map[string]any{"ok": true, "interaction": ix}, nil
+			})
+			f.answerApp(AppFeishu, FeishuUpdateCard, func(json.RawMessage) (any, error) {
+				if failCardUpdate {
+					return nil, errors.New("card edit failed")
+				}
+				return map[string]any{}, nil
+			})
+			f.answerApp(AppFeishu, FeishuText, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
+			s := newTestService(t, f)
+			s.lang = string(i18n.ZhHans)
+			s.setLarkTiming("card_answer_wait", 5*time.Millisecond)
+			s.ch().answerStatus = assistantwire.InteractionResolveStatusCancelled
+			s.ch().answerReason = assistantwire.InteractionResolveReasonStale
+			release := make(chan struct{})
+			s.ch().answer = func(string, proto.Resolution) (bool, error) {
+				<-release
+				ended.Store(true)
+				return false, nil
+			}
+			c := s.chat()
+			b := c.fbot()
+			b.mu.Lock()
+			c.loadBotLocked(context.Background())
+			c.keepBotCardLocked(ix.ID, &botCard{MessageID: "om_card_async", Ix: ix})
+			b.mu.Unlock()
+
+			values := map[string]any{"a": "ix", "id": ix.ID, "allow": "1", "created_at": now.Format(time.RFC3339Nano)}
+			resp, err := c.FeishuAction(context.Background(), FeishuAction{Event: makeCardActionEvent(t, values, nil), Action: "owner"})
+			if err != nil || resp == nil || resp.Toast == nil || resp.Toast.Type != "info" {
+				t.Fatalf("async timeout ACK = (%+v, %v), want info working_on_it toast", resp, err)
+			}
+			close(release)
+			if err := s.layer.Wait(context.Background()); err != nil {
+				t.Fatalf("layer wait: %v", err)
+			}
+			updates := f.appParams(AppFeishu, FeishuUpdateCard)
+			if len(updates) == 0 {
+				t.Fatal("expected async card update")
+			}
+			cardStr, _ := updates[0]["card"].(string)
+			if strings.Contains(cardStr, "✓") || strings.Contains(cardStr, "已允许") || !strings.Contains(cardStr, "未执行（审批已失效）") {
+				t.Fatalf("async stale closed card = %s", cardStr)
+			}
+			if failCardUpdate {
+				notes := f.appParams(AppFeishu, FeishuText)
+				if len(notes) == 0 {
+					t.Fatal("expected fallback note when card update failed")
+				}
+				txt, _ := notes[0]["text"].(string)
+				if strings.Contains(txt, "✓") || txt != "未执行（审批已失效）" {
+					t.Fatalf("fallback note = %q, want %q without checkmark", txt, "未执行（审批已失效）")
+				}
+			}
+		})
+	}
+}
+
+func TestTextAnswerNonAppliedReceiptUsesTruthfulEndedText(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	ix := proto.Interaction{
+		ID:        "ix_text_stale",
+		MachineID: "server",
+		SessionID: "s1",
+		Kind:      proto.IxQuestion,
+		CreatedAt: now,
+		Questions: []proto.Question{{Question: "Proceed?", Options: []proto.QuestionOption{{Label: "Yes"}}}},
+	}
+	f := newFakeHub()
+	f.answerApp(assistantwire.AppInteractions, InteractionsGet, func(json.RawMessage) (any, error) {
+		return map[string]any{"ok": true, "interaction": ix}, nil
+	})
+	f.answerApp(AppFeishu, FeishuUpdateCard, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
+	f.answerApp(AppFeishu, FeishuText, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
+	s := newTestService(t, f)
+	s.lang = string(i18n.En)
+	s.ch().answerStatus = assistantwire.InteractionResolveStatusCancelled
+	s.ch().answerReason = assistantwire.InteractionResolveReasonStale
+	s.ch().answer = func(string, proto.Resolution) (bool, error) { return false, nil }
+	c := s.chat()
+	b := c.fbot()
+	b.mu.Lock()
+	c.loadBotLocked(context.Background())
+	c.keepBotCardLocked(ix.ID, &botCard{MessageID: "om_q_card", Ix: ix})
+	b.mu.Unlock()
+
+	if !c.botAnswerQuestion(context.Background(), "om_reply", "Yes", "owner", "om_q_card", "") {
+		t.Fatal("expected typed answer to be handled")
+	}
+	updates := f.appParams(AppFeishu, FeishuUpdateCard)
+	if len(updates) != 1 {
+		t.Fatalf("expected 1 card update, got %d", len(updates))
+	}
+	cardStr, _ := updates[0]["card"].(string)
+	if strings.Contains(cardStr, "✓") || !strings.Contains(cardStr, "Not applied (request is no longer current)") {
+		t.Fatalf("stale typed-answer closed card = %s", cardStr)
+	}
+	notes := f.appParams(AppFeishu, FeishuText)
+	if len(notes) != 1 {
+		t.Fatalf("expected 1 reply note, got %d", len(notes))
+	}
+	if txt, _ := notes[0]["text"].(string); txt != "Not applied (request is no longer current)" {
+		t.Fatalf("stale typed-answer note = %q", txt)
+	}
+}
+
+func TestFinalStatusIncludesStaleAndFailed(t *testing.T) {
+	for _, st := range []string{"resolved", "dismissed", "expired", "cancelled", "stale", "failed"} {
+		if !finalStatus(st) {
+			t.Errorf("finalStatus(%q) = false, want true", st)
+		}
+	}
+	for _, st := range []string{"", "pending", "queued"} {
+		if finalStatus(st) {
+			t.Errorf("finalStatus(%q) = true, want false", st)
+		}
+	}
+}
+
+func TestPostFinishInteractionsGetPreservesReasonWithoutCheckmark(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	ix := proto.Interaction{
+		ID:        "ix_post_finish_reason",
+		MachineID: "server",
+		SessionID: "s1",
+		Kind:      proto.IxPermission,
+		ToolName:  "message_send",
+		Summary:   "Send update",
+		CreatedAt: now,
+	}
+	for _, tc := range []struct {
+		reason   string
+		wantText string
+	}{
+		{"stale", "未执行（审批已失效）"},
+		{"not_applied", "未执行"},
+		{"caller_gone", "未执行（发起方已停止等待）"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			f := newFakeHub()
+			f.answerApp(assistantwire.AppInteractions, InteractionsGet, func(json.RawMessage) (any, error) {
+				return map[string]any{"ok": false, "status": "cancelled", "reason": tc.reason}, nil
+			})
+			s := newTestService(t, f)
+			s.lang = string(i18n.ZhHans)
+			c := s.chat()
+			b := c.fbot()
+			b.mu.Lock()
+			c.loadBotLocked(context.Background())
+			c.keepBotCardLocked(ix.ID, &botCard{MessageID: "om_post_finish", Ix: ix})
+			b.mu.Unlock()
+
+			values := map[string]any{"a": "ix", "id": ix.ID, "allow": "1", "created_at": now.Format(time.RFC3339Nano)}
+			resp, err := c.FeishuAction(context.Background(), FeishuAction{Event: makeCardActionEvent(t, values, nil), Action: "owner"})
+			if err != nil || resp == nil || resp.Toast == nil || resp.Card == nil {
+				t.Fatalf("FeishuAction = (%+v, %v)", resp, err)
+			}
+			if resp.Toast.Type != "warning" || resp.Toast.Content != tc.wantText {
+				t.Fatalf("toast = %+v, want warning / %q", resp.Toast, tc.wantText)
+			}
+			rawCard, _ := json.Marshal(resp.Card.Data)
+			cardStr := string(rawCard)
+			if strings.Contains(cardStr, "✓") || strings.Contains(cardStr, "已允许") || strings.Contains(cardStr, "已忽略") || !strings.Contains(cardStr, tc.wantText) {
+				t.Fatalf("closed card = %s, want %q without checkmark or dismissed", cardStr, tc.wantText)
+			}
+		})
+	}
+}
+
+func TestCallerGoneAskEndedRendersWithoutCheckmarkOrDismissed(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	ix := proto.Interaction{
+		ID:        "ix_caller_gone_ended",
+		MachineID: "server",
+		SessionID: "s1",
+		Kind:      proto.IxPermission,
+		ToolName:  "message_send",
+		Summary:   "Send update",
+		CreatedAt: now,
+	}
+	f := newFakeHub()
+	f.answerApp(AppFeishu, FeishuUpdateCard, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
+	s := newTestService(t, f)
+	s.lang = string(i18n.ZhHans)
+	c := s.chat()
+	b := c.fbot()
+	b.mu.Lock()
+	c.loadBotLocked(context.Background())
+	c.keepBotCardLocked(ix.ID, &botCard{MessageID: "om_caller_gone", Ix: ix})
+	b.mu.Unlock()
+
+	how := i18n.T(i18n.ZhHans, "assistant-answered.ended_caller_gone")
+	s.layer.AskEnded(ix, how, false)
+	if err := s.layer.Wait(context.Background()); err != nil {
+		t.Fatalf("layer wait: %v", err)
+	}
+	updates := f.appParams(AppFeishu, FeishuUpdateCard)
+	if len(updates) != 1 {
+		t.Fatalf("expected 1 card update, got %d", len(updates))
+	}
+	cardStr, _ := updates[0]["card"].(string)
+	if strings.Contains(cardStr, "✓") || strings.Contains(cardStr, "已忽略") || !strings.Contains(cardStr, "未执行（发起方已停止等待）") {
+		t.Fatalf("caller_gone AskEnded card = %s", cardStr)
 	}
 }

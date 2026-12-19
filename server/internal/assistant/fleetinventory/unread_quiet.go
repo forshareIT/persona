@@ -86,6 +86,7 @@ type UnreadQuietContext struct {
 	policy             UnreadQuietPolicy
 	ownerMsgAt         func(sessionID string) (at time.Time, known bool)
 	promoted           func(sessionID string, seenAt, updatedAt time.Time) bool
+	delivered          func(sessionID string, rev int64, updatedAt time.Time) bool
 	pinned             func(sessionID string) bool
 	protectedAssistant func(sessionID string) (protected bool, known bool)
 }
@@ -107,6 +108,12 @@ func NewUnreadQuietContext(
 		pinned:             pinned,
 		protectedAssistant: protectedAssistant,
 	}
+}
+
+// WithDelivery binds a machine's immutable delivery snapshot to this publication.
+func (c UnreadQuietContext) WithDelivery(match func(sessionID string, rev int64, updatedAt time.Time) bool) UnreadQuietContext {
+	c.delivered = match
+	return c
 }
 
 func (c UnreadQuietContext) isPromoted(s *proto.Session) bool {
@@ -186,7 +193,7 @@ func ShouldQuietUnread(s *proto.Session, ctx UnreadQuietContext) bool {
 
 // ClassifyUnreadQuiet evaluates enabled opt-in quiet and auto-settle rules with strict fail-open
 // vetoes. It returns whether s folds and the first matching rule name ("background",
-// "routine_task", "origin", "prefix", or "settled").
+// "delivered", "routine_task", "origin", "prefix", or "settled").
 func ClassifyUnreadQuiet(s *proto.Session, ctx UnreadQuietContext) (bool, string) {
 	if s == nil || !ctx.policy.Any() || ctx.isPromoted(s) || ctx.isPinned(s.SessionID) || ctx.isProtectedAssistant(s) {
 		return false, ""
@@ -196,6 +203,12 @@ func ClassifyUnreadQuiet(s *proto.Session, ctx UnreadQuietContext) (bool, string
 	}
 	if ctx.policy.HideBackgroundUnread && BackgroundUnread(s) && ctx.unattended(s.SessionID) {
 		return true, "background"
+	}
+	// RuntimeFollowup can describe earlier inputs within the delivered result.
+	// A new version, outside turn or owner engagement invalidates this evidence.
+	if ctx.policy.HideBackgroundUnread && ctx.delivered != nil && !s.ExternalTurn() &&
+		ctx.delivered(s.SessionID, s.Rev, s.UpdatedAt) && ctx.unattended(s.SessionID) {
+		return true, "delivered"
 	}
 	noOwnerReply := !s.ExternalTurn() && (s.Hierarchy == nil || !s.Hierarchy.RuntimeFollowup) && ctx.unattended(s.SessionID)
 	if ctx.policy.HideRoutineTaskUnread && s.Origin == "task" && noOwnerReply {

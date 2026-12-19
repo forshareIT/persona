@@ -67,27 +67,20 @@ var claudeBgStatus = map[string]string{
 	"busy": proto.StatusWorking, "idle": proto.StatusIdle, "shell": proto.StatusIdle, "waiting": proto.StatusBlocked,
 }
 
-// parkedClaudeSessions are the sessions only parked claudes have open, each with the background job it went to.
+// parkedClaudeSessions are the sessions only parked claudes have open, each with the background job it went to. The
+// selection state machine lives in agentexec/claude (ParkedSessions); this adapts the node process registry and keeps
+// the node parkedJob shape the placement code reads.
 func parkedClaudeSessions(procs []claudeProc) map[string]parkedJob {
-	parked, held := map[string]parkedJob{}, map[string]bool{}
-	jobs := map[string]claudeProc{}
+	in := make([]claude.ParkedProcess, 0, len(procs))
 	for _, c := range procs {
-		if c.Kind == "bg" && c.JobID != "" {
-			jobs[c.JobID] = c
-		}
+		in = append(in, claude.NewParkedProcess(c.Kind, c.JobID, c.ParkedJobID, c.SessionID, c.Name))
 	}
-	for _, c := range procs {
-		if c.ParkedJobID != "" {
-			j := jobs[c.ParkedJobID]
-			parked[c.SessionID] = parkedJob{SessionID: j.SessionID, Name: j.Name}
-		} else {
-			held[c.SessionID] = true
-		}
+	core := claude.ParkedSessions(in)
+	out := make(map[string]parkedJob, len(core))
+	for id, j := range core {
+		out[id] = parkedJob{SessionID: j.SessionID(), Name: j.Name()}
 	}
-	for id := range held {
-		delete(parked, id)
-	}
-	return parked
+	return out
 }
 
 // parkedJob is the live background session a parked session went to: its id and name ("" when it is not running).
@@ -737,14 +730,14 @@ func peerSessionModeAt(ctx context.Context, n *Node, c claudeProc, id string) st
 	return mode
 }
 
-// computerWaitKey is where sendOutside leaves, for session.send's answer, that the session took the message while
-// waiting on a dialog only the computer can answer (withComputerWait).
-type computerWaitKey struct{}
+// computerWaitKey is the node-visible alias of the extracted context key where
+// sendOutside leaves, for session.send's answer, that the session took the
+// message while waiting on a dialog only the computer can answer.
+type computerWaitKey = claude.ComputerWaitKey
 
 // withComputerWait gives sendOutside somewhere to say the message waits behind a dialog on the computer.
 func withComputerWait(ctx context.Context) (context.Context, *bool) {
-	w := new(bool)
-	return context.WithValue(ctx, computerWaitKey{}, w), w
+	return claude.WithComputerWait(ctx)
 }
 
 // askTool is Claude Code's question tool.

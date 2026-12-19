@@ -879,7 +879,7 @@ func (s *Service) channelAnswerAsk(ctx context.Context, binding threadBindingRef
 	case err != nil:
 		reply(i18n.T(l, "assistant-channels_plugin.answer_not_sent", i18n.Args{"error": clip(oneLine(err.Error()), 200)}))
 	case !receipt.OK:
-		reply(i18n.T(l, "assistant-channels_plugin.answered_elsewhere"))
+		reply(endedText(l, receipt.EndedKey(), "assistant-channels_plugin.answered_elsewhere"))
 	default:
 		reply(channel.Answered(l, r))
 	}

@@ -12,28 +12,29 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/infotag"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/captureswire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // readerOnlyStore is the read plane alone: it answers Captures and the category reads, and deliberately has none of
-// the captureWriter methods (InsertCapture, CapturesToSort, SetCaptureResult). It embeds platform.Store only to
+// the captureswire.Writer methods (InsertCapture, CapturesToSort, SetCaptureResult). It embeds platform.Store only to
 // satisfy Host.Store's broad return type; the read paths never call a platform method. It is the compile- and
 // test-time guard for PR-C3: with the write/sort module off, Core's GET list and briefing lines must still work.
 type readerOnlyStore struct {
 	platform.Store
-	caps []db.Capture
+	caps []captureswire.Capture
 	tags map[string][]db.InfoCategory
 }
 
 var (
-	_ captureReader         = (*readerOnlyStore)(nil)
+	_ captureswire.Reader   = (*readerOnlyStore)(nil)
 	_ infotag.CategoryStore = (*readerOnlyStore)(nil)
 )
 
 // Captures is the one capture-plane read the list and briefing use.
-func (st *readerOnlyStore) Captures(_ context.Context, f db.CaptureFilter) ([]db.Capture, error) {
-	var out []db.Capture
+func (st *readerOnlyStore) Captures(_ context.Context, f captureswire.Filter) ([]captureswire.Capture, error) {
+	var out []captureswire.Capture
 	for _, c := range st.caps {
 		if len(f.Statuses) > 0 && !slices.Contains(f.Statuses, c.Status) {
 			continue
@@ -85,16 +86,16 @@ func (h readerOnlyHost) Track(_ context.Context, slug string) (Track, bool) {
 	return titledTrack{slugTrack{slug: slug}, "QA plain"}, true
 }
 
-// The guard fake really is writer-free: it satisfies captureReader but not captureWriter, so the tests below inject
-// the read plane with zero write implementation.
+// The guard fake really is writer-free: it satisfies captureswire.Reader but not captureswire.Writer, so the tests
+// below inject the read plane with zero write implementation.
 func TestReaderOnlyStoreHasNoWriter(t *testing.T) {
 	st := &readerOnlyStore{}
-	if _, ok := any(st).(captureWriter); ok {
-		t.Fatal("readerOnlyStore must not implement captureWriter")
+	if _, ok := any(st).(captureswire.Writer); ok {
+		t.Fatal("readerOnlyStore must not implement captureswire.Writer")
 	}
-	var r captureReader = st
+	var r captureswire.Reader = st
 	if r == nil {
-		t.Fatal("readerOnlyStore must implement captureReader")
+		t.Fatal("readerOnlyStore must implement captureswire.Reader")
 	}
 }
 
@@ -102,12 +103,12 @@ func TestReaderOnlyStoreHasNoWriter(t *testing.T) {
 // sensitive one and an untagged one all come back with their categories and tagged flags, without any writer method.
 func TestReaderOnlyListProjection(t *testing.T) {
 	now := time.Now()
-	st := &readerOnlyStore{caps: []db.Capture{
-		{ID: "cap_plain", Status: string(assistantwire.CaptureSorted), Text: "Reading list", UpdatedAt: now,
+	st := &readerOnlyStore{caps: []captureswire.Capture{
+		{ID: "cap_plain", Status: assistantwire.CaptureSorted, Text: "Reading list", UpdatedAt: now,
 			Sort: []byte(`{"title":"Reading list"}`)},
-		{ID: "cap_money", Status: string(assistantwire.CaptureFiled), Text: "Budget", UpdatedAt: now,
+		{ID: "cap_money", Status: assistantwire.CaptureFiled, Text: "Budget", UpdatedAt: now,
 			FiledTo: []byte(`{"kind":"space_file","track":"qa-plain","ref":"inbox/budget.md"}`)},
-		{ID: "cap_untagged", Status: string(assistantwire.CaptureNew), Text: "Untagged", UpdatedAt: now},
+		{ID: "cap_untagged", Status: assistantwire.CaptureNew, Text: "Untagged", UpdatedAt: now},
 	}, tags: map[string][]db.InfoCategory{
 		"cap_plain": {{Category: infotag.NoneTagged}},
 		"cap_money": {{Category: "finance"}},
@@ -157,14 +158,14 @@ func TestReaderOnlyListProjection(t *testing.T) {
 func TestReaderOnlyBriefLinesRedaction(t *testing.T) {
 	ctx := context.Background()
 	since := time.Now().Add(-time.Hour)
-	filed := func(id, title string) db.Capture {
-		return db.Capture{ID: id, Status: string(assistantwire.CaptureFiled), UpdatedAt: time.Now(),
+	filed := func(id, title string) captureswire.Capture {
+		return captureswire.Capture{ID: captureswire.CaptureID(id), Status: assistantwire.CaptureFiled, UpdatedAt: time.Now(),
 			Sort:    []byte(`{"title":"` + title + `"}`),
 			FiledTo: []byte(`{"kind":"space_file","track":"qa-plain","ref":"inbox/x.md"}`)}
 	}
 
 	t.Run("category capture is one capture", func(t *testing.T) {
-		st := &readerOnlyStore{caps: []db.Capture{filed("cap_money", "Budget")},
+		st := &readerOnlyStore{caps: []captureswire.Capture{filed("cap_money", "Budget")},
 			tags: map[string][]db.InfoCategory{"cap_money": {{Category: "finance"}}}}
 		lines := New(readerOnlyHost{st: st}, &Work{}).BriefLines(ctx, i18n.En, since)
 		want := []string{"1 capture"}
@@ -174,7 +175,7 @@ func TestReaderOnlyBriefLinesRedaction(t *testing.T) {
 	})
 
 	t.Run("untagged capture is one capture", func(t *testing.T) {
-		st := &readerOnlyStore{caps: []db.Capture{filed("cap_untagged", "Mystery")}}
+		st := &readerOnlyStore{caps: []captureswire.Capture{filed("cap_untagged", "Mystery")}}
 		lines := New(readerOnlyHost{st: st}, &Work{}).BriefLines(ctx, i18n.En, since)
 		want := []string{"1 capture"}
 		if !slices.Equal(lines, want) {
@@ -183,7 +184,7 @@ func TestReaderOnlyBriefLinesRedaction(t *testing.T) {
 	})
 
 	t.Run("plain capture is named and sensitive ones counted", func(t *testing.T) {
-		st := &readerOnlyStore{caps: []db.Capture{
+		st := &readerOnlyStore{caps: []captureswire.Capture{
 			filed("cap_plain", "Reading list"),
 			filed("cap_money", "Budget"),
 			filed("cap_untagged", "Mystery"),

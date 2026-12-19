@@ -7325,6 +7325,9 @@ export interface ConnectorInboxThing {
   mentioned?: boolean;
   /** The thread as text, for triage, drafting and the AI twin. */
   context?: string;
+  content_coverage?: ConnectorContentCoverage;
+  /** Short machine code explaining partial or opaque content extraction. */
+  content_coverage_reason?: string;
   at?: string;
   /** Marks the newest move: a different last adds to the open item. */
   last?: string;
@@ -7383,6 +7386,27 @@ export interface ConnectorInboxThing {
   owner_promise?: ConnectorOwnerPromise;
   owner_response?: ConnectorOwnerResponse;
   channel?: ConnectorThingChannel;
+}
+
+/**
+ * Worst extracted visibility across the item's new activity batch (opaque > partial > full).
+ */
+export type ConnectorContentCoverage = "full" | "partial" | "opaque";
+export const CONNECTOR_CONTENT_COVERAGES: readonly ConnectorContentCoverage[] = ["full", "partial", "opaque"];
+
+/** A ConnectorContentCoverage this app does not know, kept as it came. */
+export interface UnknownConnectorContentCoverage {
+  unknown: string;
+}
+
+/** A raw ConnectorContentCoverage: one this app knows, or UnknownConnectorContentCoverage with the raw value. */
+export function parseConnectorContentCoverage(raw: string): ConnectorContentCoverage | UnknownConnectorContentCoverage {
+  const known = CONNECTOR_CONTENT_COVERAGES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorContentCoverage = { unknown: raw };
+  return unknown;
 }
 
 /**

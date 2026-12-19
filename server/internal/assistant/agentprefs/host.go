@@ -69,6 +69,9 @@ type Component struct {
 	promotedRetrying atomic.Bool
 	promotedRetryAt  atomic.Int64 // UnixNano cooldown for retryPromotedLoad
 
+	deliveryMu sync.Mutex
+	deliveries atomic.Pointer[deliveryVersions]
+
 	foldedMu sync.RWMutex
 	folded   map[string]map[string]struct{}
 

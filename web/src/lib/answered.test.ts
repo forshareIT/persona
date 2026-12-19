@@ -99,6 +99,8 @@ describe("endedText", () => {
   it("按结局说明回答为什么没送到", () => {
     expect(endedText("expired")).toContain("过期");
     expect(endedText("cancelled")).toContain("撤回");
+    expect(endedText("cancelled", "approval_stale")).toContain("失效");
+    expect(endedText("cancelled", "approval_not_applied")).toContain("未执行");
     expect(endedText(undefined)).toContain("已结束");
   });
 });

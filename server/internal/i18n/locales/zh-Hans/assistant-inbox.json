@@ -52,5 +52,8 @@
   "entity_state_resolved": "已解决",
   "entity_state_approved": "已批准",
   "entity_state_completed": "已完成",
-  "entity_superseded_reason": "关联对象{state}，旧提醒已过时"
+  "entity_superseded_reason": "关联对象{state}，旧提醒已过时",
+  "grounding_open_original": "打开原消息",
+  "grounding_handback_text": "原消息内容未能完整读取，请先打开原消息核对具体单号和详情后再决定如何回复。",
+  "grounding_handback_note": "已转为待你确认：草稿引用了原消息可见内容中未能核实的单号、编号或链接，未作为可直接发送的回复。"
 }

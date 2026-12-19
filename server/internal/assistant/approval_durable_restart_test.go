@@ -260,8 +260,8 @@ func TestPreparedApprovalsRestartPostgres(t *testing.T) {
 				}
 
 				allow := scenario != "deny"
-				if err := restarted.resolve(card.ID, proto.Resolution{Allow: &allow}); err != nil {
-					t.Fatalf("resolve after restart failed: %v", err)
+				if err := restarted.resolve(card.ID, proto.Resolution{Allow: &allow}); (scenario == "stale") != errors.Is(err, errNotPending) || (scenario != "stale" && err != nil) {
+					t.Fatalf("resolve after restart (%s) err = %v", scenario, err)
 				}
 				result := waitFakeApprovalResult(t, ft.f, card.ID)
 				switch scenario {

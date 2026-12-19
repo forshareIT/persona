@@ -171,7 +171,7 @@ func (s *Service) inboxRoutes() {
 		}
 		inboxcontext.WriteDraftQuickError(w, err, errors.Is(err, errNoInboxItem), errors.Is(err, errReplyPolicyDenied),
 			errors.Is(err, errSuggestionStale) || errors.Is(err, errInboxItemDone), modelUnconfigured(err),
-			errors.Is(err, errDraftWithheld), errors.Is(err, errReplyPolicyBlocked), i18n.Err("assistant-inbox.draft_no_model"))
+			errors.Is(err, errDraftWithheld) || errors.Is(err, errDraftUngrounded), errors.Is(err, errReplyPolicyBlocked), i18n.Err("assistant-inbox.draft_no_model"))
 	})
 	s.handle("POST /api/v1/inbox/{id}/reply", func(w http.ResponseWriter, r *http.Request) {
 		if !inboxItemUp(s, w, r) {

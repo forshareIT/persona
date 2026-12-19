@@ -109,7 +109,7 @@ func TestManagedProfileRevisionConflictAndDenialWriteNothing(t *testing.T) {
 						t.Error(err)
 					}
 				}
-			})
+			}, when == "revision conflict")
 			text := managedToolText(t, result)
 			if allow && !strings.Contains(text, "changed after the card") || !allow && !strings.Contains(text, "declined") {
 				t.Fatalf("result: %s", text)

@@ -5,6 +5,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -109,12 +110,10 @@ func TestPreparedHubLostHandleReportsOriginalConversationExactlyOnce(t *testing.
 			}
 			awaitPreparedTest(t, done)
 
-			// The hub-side unit tests drive the real TTL and restart boundaries. At
-			// this integration boundary both mean that the retained closure is gone.
 			handleValid.Store(0)
 			allow := true
-			if err := ft.s.resolve(id, proto.Resolution{Allow: &allow}); err != nil {
-				t.Fatal(err)
+			if err := ft.s.resolve(id, proto.Resolution{Allow: &allow}); !errors.Is(err, errNotPending) {
+				t.Fatalf("stale hub resolve err = %v, want errNotPending", err)
 			}
 			result := waitApprovalResult(t, ft, id)
 			for _, want := range []string{id, "Change the example setting", "stale and cancelled", "Nothing was applied", "fresh approval"} {

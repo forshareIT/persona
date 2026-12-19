@@ -606,7 +606,11 @@ export class UrgentCallCenter {
     try {
       await model.repo().call('/api/v1/interactions/' + encodeURIComponent(cardId) + '/resolve', 'POST', resolution);
       model.refreshDecisions().catch(() => {});
-    } catch (_) {}
+    } catch (error) {
+      if (error instanceof HttpFailure && error.status === 410) {
+        model.refreshDecisions().catch(() => {});
+      }
+    }
   }
 
   private async forwardWordsToConversation(text: string): Promise<void> {

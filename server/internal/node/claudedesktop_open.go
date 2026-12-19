@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -74,7 +75,7 @@ func (n *Node) sendThroughDesktopApp(ctx context.Context, id, text string, image
 			return true, refusal(desktopOpenFailed, desktopOpenTimeoutMsg, nil)
 		}
 	}
-	if err := openDesktopLink(ctx, "claude://claude.ai/epitaxy/"+local); err != nil {
+	if err := openDesktopLink(ctx, desktop.SessionLink(local)); err != nil {
 		log.Printf("send %s: could not ask the desktop app to open it: %v", id, err)
 		if ctx.Err() != nil {
 			return true, ctx.Err()

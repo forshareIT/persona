@@ -270,17 +270,21 @@ func TestPriorEffortSnapshotAndWaitPendingEffort(t *testing.T) {
 		t.Fatalf("PriorEffortSnapshot = (%q, %q), want (high, max)", conf, gotPend)
 	}
 
-	// Clears on second poll.
+	// Waits past a lagging pre-pending fleet cache row before settling.
 	polls := 0
 	settled, err := WaitPendingEffort(context.Background(), func(_ context.Context) (proto.Session, error) {
 		polls++
-		if polls == 1 {
+		switch polls {
+		case 1:
+			return proto.Session{SessionID: "s1", Status: proto.StatusWorking, Effort: "high"}, nil
+		case 2:
 			p := "max"
 			return proto.Session{SessionID: "s1", Status: proto.StatusWorking, Effort: "high", PendingEffort: &p}, nil
+		default:
+			return proto.Session{SessionID: "s1", Status: proto.StatusIdle, Effort: "max"}, nil
 		}
-		return proto.Session{SessionID: "s1", Status: proto.StatusIdle, Effort: "max"}, nil
-	}, nil, 500*time.Millisecond, 5*time.Millisecond)
-	if err != nil || settled.Effort != "max" || polls != 2 {
+	}, nil, "max", 500*time.Millisecond, 5*time.Millisecond)
+	if err != nil || settled.Effort != "max" || polls != 3 {
 		t.Fatalf("WaitPendingEffort settle = (%+v, %v, polls=%d)", settled, err, polls)
 	}
 
@@ -288,7 +292,7 @@ func TestPriorEffortSnapshotAndWaitPendingEffort(t *testing.T) {
 	_, err = WaitPendingEffort(context.Background(), func(_ context.Context) (proto.Session, error) {
 		p := "max"
 		return proto.Session{SessionID: "s1", Status: proto.StatusIdle, Effort: "high", PendingEffort: &p, EffortChangeFailed: true}, nil
-	}, nil, 500*time.Millisecond, 5*time.Millisecond)
+	}, nil, "max", 500*time.Millisecond, 5*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "queued effort change failed") {
 		t.Fatalf("WaitPendingEffort failed = %v", err)
 	}
@@ -297,25 +301,31 @@ func TestPriorEffortSnapshotAndWaitPendingEffort(t *testing.T) {
 	_, err = WaitPendingEffort(context.Background(), func(_ context.Context) (proto.Session, error) {
 		p := "max"
 		return proto.Session{SessionID: "s1", Status: proto.StatusOffline, PendingEffort: &p}, nil
-	}, nil, 500*time.Millisecond, 5*time.Millisecond)
+	}, nil, "max", 500*time.Millisecond, 5*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "Agent stopped") {
 		t.Fatalf("WaitPendingEffort offline = %v", err)
 	}
 
-	// Times out cleanly when pending_effort stays set.
+	// Times out cleanly when pending_effort stays set or cache never catches up.
 	_, err = WaitPendingEffort(context.Background(), func(_ context.Context) (proto.Session, error) {
 		p := "max"
 		return proto.Session{SessionID: "s1", Status: proto.StatusWorking, PendingEffort: &p}, nil
-	}, nil, 25*time.Millisecond, 5*time.Millisecond)
+	}, nil, "max", 25*time.Millisecond, 5*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "timed out waiting for queued effort") {
 		t.Fatalf("WaitPendingEffort timeout = %v", err)
+	}
+	_, err = WaitPendingEffort(context.Background(), func(_ context.Context) (proto.Session, error) {
+		return proto.Session{SessionID: "s1", Status: proto.StatusWorking, Effort: "high"}, nil
+	}, nil, "max", 25*time.Millisecond, 5*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "timed out waiting for queued effort") {
+		t.Fatalf("WaitPendingEffort stale-cache timeout = %v", err)
 	}
 }
 
 func TestSendWithEffortWaitRetriesWithFreshMsgID(t *testing.T) {
 	pendingErr := errors.New("effort_change_pending")
 	var seenIDs []string
-	pollCalls := 0
+	pollCalls, revalidated := 0, 0
 	params := map[string]any{"session_id": "s1", "client_msg_id": "asend_first", "wait_for_effort": true}
 	err := SendWithEffortWait(
 		context.Background(),
@@ -326,6 +336,10 @@ func TestSendWithEffortWaitRetriesWithFreshMsgID(t *testing.T) {
 				return proto.Session{SessionID: "s1", Status: proto.StatusWorking, Effort: "high", PendingEffort: &p}, nil
 			}
 			return proto.Session{SessionID: "s1", Status: proto.StatusIdle, Effort: "max"}, nil
+		},
+		func(_ context.Context) error {
+			revalidated++
+			return nil
 		},
 		func(_ context.Context, p map[string]any) error {
 			id, _ := p["client_msg_id"].(string)
@@ -338,6 +352,7 @@ func TestSendWithEffortWaitRetriesWithFreshMsgID(t *testing.T) {
 		func() string { return "asend_retry_2" },
 		func(e error) bool { return errors.Is(e, pendingErr) },
 		nil,
+		"max",
 		params,
 		500*time.Millisecond,
 		5*time.Millisecond,
@@ -345,11 +360,92 @@ func TestSendWithEffortWaitRetriesWithFreshMsgID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SendWithEffortWait err = %v", err)
 	}
-	if len(seenIDs) != 2 || seenIDs[0] != "asend_first" || seenIDs[1] != "asend_retry_2" {
-		t.Fatalf("seen client_msg_ids = %v, want [asend_first asend_retry_2]", seenIDs)
+	if revalidated != 1 || len(seenIDs) != 2 || seenIDs[0] != "asend_first" || seenIDs[1] != "asend_retry_2" {
+		t.Fatalf("revalidated=%d seen client_msg_ids=%v", revalidated, seenIDs)
 	}
 	if params["client_msg_id"] != "asend_retry_2" {
 		t.Fatalf("params client_msg_id = %v, want asend_retry_2", params["client_msg_id"])
+	}
+
+	// Rejects retry when an observed pending_effort clears to a different effort (except "auto").
+	sends, superPolls := 0, 0
+	err = SendWithEffortWait(
+		context.Background(),
+		func(_ context.Context) (proto.Session, error) {
+			superPolls++
+			if superPolls == 1 {
+				p := "max"
+				return proto.Session{SessionID: "s1", Status: proto.StatusWorking, Effort: "high", PendingEffort: &p}, nil
+			}
+			return proto.Session{SessionID: "s1", Status: proto.StatusIdle, Effort: "minimal"}, nil
+		},
+		func(_ context.Context) error { return nil },
+		func(_ context.Context, _ map[string]any) error {
+			sends++
+			return pendingErr
+		},
+		func() string { return "asend_never" },
+		func(e error) bool { return errors.Is(e, pendingErr) },
+		nil,
+		"max",
+		map[string]any{"client_msg_id": "asend_1"},
+		500*time.Millisecond,
+		5*time.Millisecond,
+	)
+	if !errors.Is(err, ErrEffortSuperseded) || sends != 1 {
+		t.Fatalf("mismatched settled effort = (err=%v, sends=%d), want ErrEffortSuperseded and 1 send", err, sends)
+	}
+
+	// Rejects retry when target revalidation fails after pending_effort clears.
+	sends = 0
+	revalErr := errors.New("supervision changed")
+	err = SendWithEffortWait(
+		context.Background(),
+		func(_ context.Context) (proto.Session, error) {
+			return proto.Session{SessionID: "s1", Status: proto.StatusIdle, Effort: "max"}, nil
+		},
+		func(_ context.Context) error { return revalErr },
+		func(_ context.Context, _ map[string]any) error {
+			sends++
+			return pendingErr
+		},
+		func() string { return "asend_never" },
+		func(e error) bool { return errors.Is(e, pendingErr) },
+		nil,
+		"max",
+		map[string]any{"client_msg_id": "asend_1"},
+		500*time.Millisecond,
+		5*time.Millisecond,
+	)
+	if !errors.Is(err, revalErr) || sends != 1 {
+		t.Fatalf("revalidation failure = (err=%v, sends=%d), want revalErr and 1 send", err, sends)
+	}
+
+	// Allows "auto" regardless of settled effort string.
+	sends = 0
+	err = SendWithEffortWait(
+		context.Background(),
+		func(_ context.Context) (proto.Session, error) {
+			return proto.Session{SessionID: "s1", Status: proto.StatusIdle, Effort: "medium"}, nil
+		},
+		func(_ context.Context) error { return nil },
+		func(_ context.Context, _ map[string]any) error {
+			sends++
+			if sends == 1 {
+				return pendingErr
+			}
+			return nil
+		},
+		func() string { return "asend_auto_2" },
+		func(e error) bool { return errors.Is(e, pendingErr) },
+		nil,
+		"auto",
+		map[string]any{"client_msg_id": "asend_auto_1"},
+		500*time.Millisecond,
+		5*time.Millisecond,
+	)
+	if err != nil || sends != 2 {
+		t.Fatalf("auto effort retry = (err=%v, sends=%d), want nil and 2 sends", err, sends)
 	}
 }
 

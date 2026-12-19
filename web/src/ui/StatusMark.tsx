@@ -55,10 +55,44 @@ export function StatusMark({ state, size = "md", label = true, awaiting = false,
   return <span {...a11y} className="status-mark" data-shape={shape} data-state={reply ? "awaits_reply" : done ? "just_finished" : state} data-size={size} style={style} />;
 }
 
-/** The working arc that orbits the main chat's 18px Persona avatar. */
-export function PersonaProgressOrbit() {
+/** The working arc that orbits a circular Persona avatar (`circle`) or a concentric rounded-square RPG tile (`tile`). */
+export function PersonaProgressOrbit({ shape = "circle", size }: { shape?: "circle" | "tile"; size?: 22 | 24 }) {
+  if (shape === "tile") {
+    const box = size ?? 24;
+    const span = box - 1.5;
+    // Concentric radius = inner tile radius (25% of inner icon) + 1.25px stroke-center offset: 5 + 1.25 = 6.25 (24px), 4.5 + 1.25 = 5.75 (22px).
+    const rx = box === 22 ? 5.75 : 6.25;
+    return (
+      <svg
+        aria-hidden
+        data-persona-orbit
+        data-orbit-shape="tile"
+        className="status-mark sidebar-persona-orbit"
+        data-shape="arc"
+        data-state="working"
+        style={{ "--sidebar-tile-orbit": `${box}px` } as CSSProperties}
+        viewBox={`0 0 ${box} ${box}`}
+      >
+        <rect
+          x="0.75"
+          y="0.75"
+          width={span}
+          height={span}
+          rx={rx}
+          ry={rx}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          pathLength={100}
+          strokeDasharray="28 72"
+          className={`sidebar-tile-orbit-track ${BUSY_MOTION}`}
+        />
+      </svg>
+    );
+  }
   return (
-    <svg aria-hidden data-persona-orbit className={`status-mark sidebar-persona-orbit ${BUSY_MOTION}`} data-shape="arc" viewBox="0 0 22 22">
+    <svg aria-hidden data-persona-orbit className={`status-mark sidebar-persona-orbit ${BUSY_MOTION}`} data-shape="arc" data-state="working" viewBox="0 0 22 22">
       <circle cx="11" cy="11" r="10.25" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" pathLength={100} strokeDasharray="28 72" />
     </svg>
   );

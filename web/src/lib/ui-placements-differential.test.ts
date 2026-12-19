@@ -30,8 +30,15 @@ import {
 // the Go oracle with strict deep equality. No new dependency is involved.
 
 const GO_BIN = process.env.PERSONA_GO_BIN ?? "go";
-const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
-const SERVER_DIR = join(REPO_ROOT, "server");
+// Literal relative reference on purpose. scripts/ci/paths.py statically extracts quoted
+// relative refs to build the web lane's external input graph; it cannot resolve a path
+// assembled from a variable such as REPO_ROOT. Naming the Go uiplacements source directory
+// here makes a pure Project/Read change select this differential test in path-filtered CI.
+const GO_UIPLACEMENTS_DIR = fileURLToPath(
+  new URL("../../../server/internal/assistant/uiplacements", import.meta.url),
+);
+// .../server/internal/assistant/uiplacements -> .../server, the `go test` module root.
+const SERVER_DIR = join(GO_UIPLACEMENTS_DIR, "..", "..", "..");
 const DIFF_CASE_COUNT = 150;
 const DIFF_SEED = 35380;
 const EXPORT_TIMEOUT_MS = 300_000;
@@ -65,6 +72,22 @@ function goAvailable(bin: string): boolean {
   }
 }
 
+// Builds the go test child environment. The package's TestMain
+// (uiplacementsadapt/activation_db_test.go) routes through dbtest.Main, which connects to
+// PERSONA_TEST_DATABASE_URL even when -run filters to the exporter. The exporter only
+// computes pure projections, so drop the database URL (and its legacy JARVIS alias that
+// identity.Getenv also consults); with it absent dbtest.Main runs the tests directly and
+// the DB-backed cases skip themselves. The export therefore needs no external database.
+function exporterEnv(outFile: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.PERSONA_TEST_DATABASE_URL;
+  delete env.JARVIS_TEST_DATABASE_URL;
+  env.PERSONA_UIPLACEMENTS_DIFF_CASES = String(DIFF_CASE_COUNT);
+  env.PERSONA_UIPLACEMENTS_DIFF_OUT = outFile;
+  env.RAPID_SEED = String(DIFF_SEED);
+  return env;
+}
+
 // Runs the Go batch exporter once and reads its temp JSON channel. The stdout marker is
 // not used because the OUT file keeps the captured `go test` output small.
 function exportEnvelope(bin: string): DiffEnvelope {
@@ -83,12 +106,7 @@ function exportEnvelope(bin: string): DiffEnvelope {
         ],
         {
           cwd: SERVER_DIR,
-          env: {
-            ...process.env,
-            PERSONA_UIPLACEMENTS_DIFF_CASES: String(DIFF_CASE_COUNT),
-            PERSONA_UIPLACEMENTS_DIFF_OUT: outFile,
-            RAPID_SEED: String(DIFF_SEED),
-          },
+          env: exporterEnv(outFile),
           timeout: EXPORT_TIMEOUT_MS,
           maxBuffer: 128 * 1024 * 1024,
         },
@@ -289,12 +307,21 @@ describe.skipIf(!ENVELOPE)("Go ↔ Web uiplacements projection differential (#35
     try {
       checkCase(c);
     } catch (error) {
-      // Print the exact reproduction input plus seed so the case can be replayed directly
-      // with RAPID_SEED=<seed> and the same scope.
-      const repro = JSON.stringify({ seed: c.seed, scope: c.scope, name: c.name, case: c });
+      // The Go corpus is one fixed ordered list: indices 0..149 are the valid cases
+      // (seed base+i, scopes cycle) and 150..155 are the six boundary scopes. CASE=<index>
+      // selects exactly this case, and RAPID_SEED is the corpus BASE seed (ENVELOPE.seed),
+      // not c.seed. The env -u keeps the replay independent of an ambient test database URL.
+      const caseIndex = cases.findIndex((entry) => entry.seed === c.seed);
+      const baseSeed = ENVELOPE?.seed ?? DIFF_SEED;
+      const repro = JSON.stringify({ index: caseIndex, seed: c.seed, scope: c.scope, name: c.name, case: c });
+      const reproduce =
+        `cd server && env -u PERSONA_TEST_DATABASE_URL -u JARVIS_TEST_DATABASE_URL ` +
+        `PERSONA_UIPLACEMENTS_DIFF_CASE=${caseIndex} RAPID_SEED=${baseSeed} ` +
+        `go test -count=1 -v -run '^TestExportUIPlacementsDifferentialCases$' ` +
+        `./internal/assistant/uiplacements/uiplacementsadapt`;
       throw new Error(
-        `[uiplacements-diff] mismatch seed=${c.seed} scope=${c.scope} name=${c.name}\n` +
-          `Reproduce: RAPID_SEED=${c.seed} PERSONA_UIPLACEMENTS_DIFF_CASES=1 go test -run TestExportUIPlacementsDifferentialCases ./internal/assistant/uiplacements/uiplacementsadapt\n` +
+        `[uiplacements-diff] mismatch index=${caseIndex} seed=${c.seed} scope=${c.scope} name=${c.name}\n` +
+          `Reproduce this exact case:\n${reproduce}\n` +
           `REPRO_CASE=${repro}\n` +
           (error instanceof Error ? error.message : String(error)),
       );

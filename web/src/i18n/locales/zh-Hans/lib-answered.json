@@ -21,6 +21,8 @@
   "question_closed": "问题已关闭，未作答",
   "ended_cancelled": "电脑端已撤回该请求，回复未能送达",
   "ended_dismissed": "该请求已交回电脑处理，回复未能送达",
+  "ended_stale": "该审批已失效，未执行任何操作",
+  "ended_not_applied": "该请求未执行",
   "ended_generic": "该请求已结束，回复未能送达",
   "elicitation_submitted": "已提交",
   "elicitation_opened": "已打开链接并继续",

@@ -510,6 +510,7 @@ var agentRoutes = []string{
 	"POST /api/v1/tabs/autoname",
 	"POST /api/v1/sessions/{mid}/{sid}/review",
 	"GET /api/v1/sessions/{mid}/{sid}/review",
+	"POST /api/v1/sessions/{mid}/{sid}/unread-delivery",
 	"POST /api/v1/sessions/{mid}/{sid}/unread-promote",
 }
 

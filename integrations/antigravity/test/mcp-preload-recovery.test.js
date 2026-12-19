@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { describe, it } from 'node:test'
@@ -593,6 +593,7 @@ describe('warm reconnect with an unreadable or missing proxy pid (#33248)', () =
     assert.ok(staleReason, 'the warm worker is marked stale for the idle replacement path')
     assert.match(staleReason, /unconfirmed/)
     assert.equal(client.mcpStale, 'discovery_unconfirmed')
+    assert.equal(client.mcpStaleCause, 'warm_reconnect')
 
     // The runtime's idle-worker path recycles the marked process; a fresh worker rediscovers and confirms tools.
     await client.recycle('idle replacement for unconfirmed MCP')
@@ -610,6 +611,7 @@ describe('warm reconnect with an unreadable or missing proxy pid (#33248)', () =
     const { dir, client, logs } = makeHarness(t, {}, { verifyPersonaMcp: true, mcpPreloadRetryLimit: 0 })
     await assert.rejects(client.ensureSessionLoaded('s-cold', dir, MCP_SERVERS), { code: 'agy_mcp_unavailable' })
     assert.equal(client.mcpStale, 'discovery_unconfirmed')
+    assert.equal(client.mcpStaleCause, 'cold_discovery_unconfirmed')
     assert.match(client.mcpDiscoveryStaleReason(), /unconfirmed/)
     assert.deepEqual(preloadLogs(logs).at(-2), {
       event: 'agy_mcp_preload', method: 'session/resume', outcome: 'worker_marked_stale',
@@ -914,6 +916,38 @@ describe('receipt inode stays stable across discovery retries (#12-18 cold retry
       preparedSecond.mcpServers[0].args[preparedSecond.mcpServers[0].args.indexOf('--receipt') + 1])
   })
 
+  it('does not unlink the warm session receipt on a recovery retry (ma-review P1 follow-up)', TIMEOUT, async (t) => {
+    // ARK review of #35225: on a warm reconnect loadedSessions still owns the same stable receipt path when the
+    // bounded recovery loop re-prepares the probe. The unconditional removeMcpReceipt(previous.mcpReceipt) unlinked
+    // that inode before resetOrCreateReceipt ran, killing the proxy still finishing discovery. Only the first prepare
+    // of a fresh request may retire the previous generation; recovery retries of the same probe keep the inode.
+    const { dir, client } = makeHarness(t, {}, { verifyPersonaMcp: true, mcpReceiptWaitMs: 0 })
+    await client.ensureStarted()
+    const child = client.proc
+    const launchDir = client.nativeLogs.get(child).directory
+    const servers = proxiedMcp(dir, [{ name: 'agents_list', inputSchema: { type: 'object' } }])
+    const params = { sessionId: 's-warm-p1', cwd: dir, mcpServers: servers }
+    const probe = {}
+    client._prepareMcp(params, child, probe)
+    assert.ok(probe.receipt)
+    // Pin the inode exactly like mcp-proxy does with its O_APPEND fd: an unlink drops the directory entry but the
+    // inode stays alive (nlink 0) and its number cannot be recycled until this fd closes.
+    const pinnedFd = openSync(probe.receipt, 'r')
+    t.after(() => closeSync(pinnedFd))
+    const firstInode = fstatSync(pinnedFd).ino
+    // Simulate the warm record the failed reconnect leaves in loadedSessions.
+    client.loadedSessions.set('s-warm-p1', { mcpReceipt: probe.receipt, loadedAt: Date.now() - 1000 })
+    // The recovery loop's retry resume re-runs prepare with the same probe.
+    client._prepareMcp(params, child, probe)
+    assert.equal(statSync(probe.receipt).ino, firstInode, 'the warm receipt inode survives a recovery retry prepare')
+    assert.equal(fstatSync(pinnedFd).ino, firstInode, 'the proxy-pinned inode was not unlinked')
+    // A brand-new request (fresh probe) is allowed to retire the previous generation's receipt; with the old inode
+    // still pinned, the replacement must get a different inode number.
+    const freshProbe = {}
+    client._prepareMcp(params, child, freshProbe)
+    assert.notEqual(statSync(freshProbe.receipt).ino, firstInode, 'a new request invalidates the prior generation')
+  })
+
   it('keeps a slow real proxy alive through an in-place receipt reset and lets it write its pid', TIMEOUT, async (t) => {
     // End-to-end variant with the real mcp-proxy and an upstream that answers tools/list only after the first
     // confirmation window would have expired under load.
@@ -1005,6 +1039,26 @@ describe('same-request retry on a fresh worker after cold discovery replacement 
     client.replaceStaleWorker = async () => { guardCalls++; return true }
     await assert.rejects(client.ensureSessionLoaded('s-retry-inspect', dir, servers, [], { inspectOnly: true }), { code: 'agy_mcp_unavailable' })
     assert.equal(guardCalls, 0, 'inspect-only reads never recycle the worker inside the request')
+  })
+
+  it('does not retry a warm-reconnect stale marker inside the request (ma-review P2 follow-up)', TIMEOUT, async (t) => {
+    // The warm reconnect branch in _recoverMcpPreload flags the same mcpStale reason but its recovery path is the
+    // runtime's idle replacement, not a cold-request retry. The old predicate matched the reason alone and recycled
+    // a warm worker (and spent another recovery round) inside the failed request.
+    const { dir, client } = makeHarness(t, { preload: true }, { verifyPersonaMcp: true, mcpPreloadRetryLimit: 1 })
+    const servers = proxiedMcp(dir, [{ name: 'task_get', inputSchema: { type: 'object' } }])
+    await client.ensureSessionLoaded('s-warm-p2', dir, servers)
+    const receipt = client.loadedSessions.get('s-warm-p2').mcpReceipt
+    writeFileSync(receipt, '')
+    // Empty config stops the fake from driving discovery on the reconnect, reproducing the stuck warm connection.
+    const setEmpty = () => writeFileSync(join(dir, 'cfg.json'), JSON.stringify({}))
+    setEmpty()
+    let guardCalls = 0
+    client.replaceStaleWorker = async () => { guardCalls++; return true }
+    await assert.rejects(client.ensureSessionLoaded('s-warm-p2', dir, servers), { code: 'agy_mcp_unavailable' })
+    assert.equal(client.mcpStale, 'discovery_unconfirmed')
+    assert.equal(client.mcpStaleCause, 'warm_reconnect')
+    assert.equal(guardCalls, 0, 'warm markers are left to the idle replacement path, not the in-request retry')
   })
 })
 

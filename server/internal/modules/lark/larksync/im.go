@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/lark/formats"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
 
@@ -816,37 +817,12 @@ func postText(c map[string]any) (string, []larksyncwire.Attachment) {
 	return strings.Join(lines, "\n"), files
 }
 
-// cardText is an interactive card's title, then its plain texts in order.
+// cardText is an interactive card's title, then its visible texts in deterministic order.
 func cardText(c map[string]any) string {
-	var parts []string
-	var walk func(v any)
-	walk = func(v any) {
-		switch x := v.(type) {
-		case map[string]any:
-			for _, k := range []string{"title", "text", "content"} {
-				if s, ok := x[k].(string); ok && strings.TrimSpace(s) != "" {
-					parts = append(parts, strings.TrimSpace(s))
-				}
-			}
-			keys := sortedKeys(x)
-			// The header (the card's title) comes first, whatever its key sorts as.
-			sort.SliceStable(keys, func(i, j int) bool { return keys[i] == "header" && keys[j] != "header" })
-			for _, k := range keys {
-				if _, isText := x[k].(string); !isText {
-					walk(x[k])
-				}
-			}
-		case []any:
-			for _, e := range x {
-				walk(e)
-			}
-		}
+	if text, _, _ := formats.ExtractCardMap(c); text != "" {
+		return text
 	}
-	walk(c)
-	if len(parts) == 0 {
-		return "[card]"
-	}
-	return strings.Join(parts, "\n")
+	return "[card]"
 }
 
 func cmpString(a, b string) string {

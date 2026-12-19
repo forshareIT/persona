@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -79,6 +80,7 @@ func (s core) botAnswerQuestion(ctx context.Context, messageID, text, action, ro
 	var got struct {
 		OK          bool              `json:"ok"`
 		Status      string            `json:"status"`
+		Reason      string            `json:"reason"`
 		Interaction proto.Interaction `json:"interaction"`
 	}
 	if err := s.appCallTo(ctx, assistantwire.AppInteractions, InteractionsGet, map[string]any{"interaction_id": ix.ID}, &got); err != nil {
@@ -89,8 +91,9 @@ func (s core) botAnswerQuestion(ctx context.Context, messageID, text, action, ro
 		// A replacement may arrive after the lookup. Only this displayed
 		// occurrence's ledger entry may be removed by its cleanup.
 		s.takeBotCardOccurrence(ix.ID, ix)
-		s.botCardDone(ctx, card.MessageID, ix, s.h.EndedText(l, got.Status, "assistant-feishu_cards.handled"))
-		s.botNote(ctx, messageID, s.h.EndedText(l, got.Status, "assistant-channels_plugin.answered_elsewhere"))
+		key := botcard.EndedKey(got.Status, got.Reason)
+		s.botCardDone(ctx, card.MessageID, ix, s.h.EndedText(l, key, "assistant-feishu_cards.handled"))
+		s.botNote(ctx, messageID, s.h.EndedText(l, key, "assistant-channels_plugin.answered_elsewhere"))
 		return true
 	}
 	if differentBotCardOccurrence(ix, got.Interaction) {
@@ -125,8 +128,9 @@ func (s core) botAnswerQuestion(ctx context.Context, messageID, text, action, ro
 		s.botNote(ctx, messageID, i18n.T(l, "assistant-channels_plugin.answer_not_sent",
 			i18n.Args{"error": clip(oneLine(err.Error()), 200)}))
 	case !receipt.OK:
-		s.botCardDone(ctx, card.MessageID, ix, i18n.T(l, "assistant-feishu_cards.handled"))
-		s.botNote(ctx, messageID, i18n.T(l, "assistant-channels_plugin.answered_elsewhere"))
+		key := receipt.EndedKey()
+		s.botCardDone(ctx, card.MessageID, ix, s.h.EndedText(l, key, "assistant-feishu_cards.handled"))
+		s.botNote(ctx, messageID, s.h.EndedText(l, key, "assistant-channels_plugin.answered_elsewhere"))
 	default:
 		s.botCardDone(ctx, card.MessageID, ix, s.h.ResolutionText(l, ix, r))
 	}

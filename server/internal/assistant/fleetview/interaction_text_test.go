@@ -1,6 +1,8 @@
 package fleetview
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -161,5 +163,79 @@ func TestInteractionTextIncludesSenderOptionsMetadata(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("InteractionText missing %q in %q", want, got)
 		}
+	}
+}
+
+func TestEndedTextAndNonAppliedSyntheticDismissReasons(t *testing.T) {
+	for _, tc := range []struct {
+		lang       i18n.Lang
+		reason     string
+		want       string
+		notContain string
+	}{
+		{i18n.En, "stale", "Not applied (request is no longer current)", "Dismissed"},
+		{i18n.ZhHans, "stale", "未执行（审批已失效）", "已忽略"},
+		{i18n.Ja, "stale", "未実行（承認は失効しています）", "無視しました"},
+		{i18n.En, "not_applied", "Not applied", "Dismissed"},
+		{i18n.ZhHans, "not_applied", "未执行", "已忽略"},
+		{i18n.Ja, "not_applied", "未実行", "無視しました"},
+		{i18n.En, "caller_gone", "Not applied (caller stopped waiting)", "Dismissed"},
+		{i18n.ZhHans, "caller_gone", "未执行（发起方已停止等待）", "已忽略"},
+		{i18n.Ja, "caller_gone", "未実行（呼び出し元の待機が終了しました）", "無視しました"},
+	} {
+		t.Run(string(tc.lang)+"/"+tc.reason, func(t *testing.T) {
+			gotAnswer := AnswerText(tc.lang, proto.Interaction{Kind: proto.IxPermission}, proto.Resolution{Dismiss: true, Reason: tc.reason})
+			if gotAnswer != tc.want || strings.Contains(gotAnswer, tc.notContain) {
+				t.Fatalf("AnswerText = %q, want %q (must not contain %q)", gotAnswer, tc.want, tc.notContain)
+			}
+			gotEnded := EndedText(tc.lang, tc.reason, "assistant-feishu_cards.already_handled")
+			if gotEnded != tc.want {
+				t.Fatalf("EndedText = %q, want %q", gotEnded, tc.want)
+			}
+		})
+	}
+	if got := EndedText(i18n.En, "failed", "assistant-feishu_cards.already_handled"); got != "Execution failed" {
+		t.Fatalf("EndedText(failed) = %q", got)
+	}
+	if got := EndedText(i18n.En, "resolved", "assistant-feishu_cards.already_handled"); got != "Already handled" {
+		t.Fatalf("EndedText(resolved) = %q", got)
+	}
+
+	dup := fmt.Errorf("not applied: %w", i18n.Err("assistant-outbound.already_delivered"))
+	localized := EndedLocalized(i18n.ZhHans, EndedError(dup, "assistant-answered.ended_not_applied"), "ix_1", errors.New("no longer pending"))
+	if localized == "" || strings.Contains(localized, "already_delivered") {
+		t.Fatalf("EndedLocalized(already_delivered) = %q", localized)
+	}
+	raw := errors.New("internal store detail")
+	if got := EndedLocalized(i18n.En, EndedError(raw, "assistant-answered.ended_stale"), "ix_1", errors.New("no longer pending")); got != "Not applied (request is no longer current)" {
+		t.Fatalf("EndedLocalized(fallback) = %q", got)
+	}
+}
+
+func TestEndedReasonMeta(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     string
+		kept       *proto.Resolution
+		wantCode   string
+		wantReason string
+		wantKey    string
+	}{
+		{"stale", "cancelled", &proto.Resolution{Dismiss: true, Reason: "stale"}, "approval_stale", "stale", "assistant-answered.ended_stale"},
+		{"not_applied", "cancelled", &proto.Resolution{Dismiss: true, Reason: "not_applied"}, "approval_not_applied", "not_applied", "assistant-answered.ended_not_applied"},
+		{"caller_gone", "cancelled", &proto.Resolution{Dismiss: true, Reason: "caller_gone"}, "approval_cancelled", "caller_gone", "assistant-answered.ended_caller_gone"},
+		{"plain_dismiss", "dismissed", &proto.Resolution{Dismiss: true}, "", "", ""},
+		{"cancelled_without_reason", "cancelled", &proto.Resolution{Dismiss: true}, "", "", ""},
+		{"question_cancel", "cancelled", &proto.Resolution{Cancel: true}, "", "", ""},
+		{"non_owner_answered_by", "cancelled", &proto.Resolution{Dismiss: true, Reason: "stale", AnsweredBy: proto.AnsweredByTerminal}, "", "", ""},
+		{"nil_resolution", "expired", nil, "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, reason, key := EndedReasonMeta(tc.status, tc.kept)
+			if code != tc.wantCode || reason != tc.wantReason || key != tc.wantKey {
+				t.Fatalf("EndedReasonMeta(%q, %+v) = (%q, %q, %q), want (%q, %q, %q)",
+					tc.status, tc.kept, code, reason, key, tc.wantCode, tc.wantReason, tc.wantKey)
+			}
+		})
 	}
 }

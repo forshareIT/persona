@@ -9,7 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/infotagcap"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/captureswire"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -46,7 +46,7 @@ func TestCaptureSortCall(t *testing.T) {
 	ctx := context.Background()
 	s := New(sortHost{}, &Work{})
 	m := &sortModel{answer: `{"space":"qa-plain","confidence":1.7,"action":"later","title":"  A placeholder\ntitle ","deep":true,"categories":["Finance","someday"]}`}
-	note := captureNote(db.Capture{Text: strings.Repeat("x", captureNoteMax+10), URL: "https://example.com/qa"})
+	note := captureNote(captureswire.Capture{Text: strings.Repeat("x", captureNoteMax+10), URL: "https://example.com/qa"})
 	if len([]rune(note)) != captureNoteMax {
 		t.Fatalf("note of %d characters", len([]rune(note)))
 	}

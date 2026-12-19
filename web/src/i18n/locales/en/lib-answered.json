@@ -21,6 +21,8 @@
   "question_closed": "Question closed without an answer",
   "ended_cancelled": "The computer withdrew this request, so the answer wasn't delivered",
   "ended_dismissed": "This request was handed back to the computer, so the answer wasn't delivered",
+  "ended_stale": "This approval is no longer current, so nothing was applied",
+  "ended_not_applied": "This request wasn't applied",
   "ended_generic": "This request is over, so the answer wasn't delivered",
   "elicitation_submitted": "Submitted",
   "elicitation_opened": "Opened the link, continued",

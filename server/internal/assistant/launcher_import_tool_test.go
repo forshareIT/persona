@@ -370,7 +370,7 @@ func TestLauncherImportToolDeniedOrStaleCommitWritesNothing(t *testing.T) {
 				if when == "stale" {
 					putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gcc", BaseURL: "https://elsewhere.example.com"}})
 				}
-			})
+			}, when == "stale")
 			text := toolText(result)
 			requireLauncherImportRedacted(t, text)
 			if when == "denied" && !strings.Contains(text, "declined") {

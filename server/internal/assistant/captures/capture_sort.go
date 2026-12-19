@@ -16,7 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/infotag"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/captureswire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -71,7 +71,7 @@ func (w *Work) kick() {
 
 // Loop sorts the captures until ctx ends: when one comes in, and each capturePoll.
 func (s *Component) Loop(ctx context.Context) {
-	st, ok := s.host.Store().(captureWriter)
+	st, ok := s.host.Store().(captureswire.Writer)
 	if !ok {
 		return
 	}
@@ -101,7 +101,7 @@ func (s *Component) captureSortConfigured(ctx context.Context) bool {
 
 // captureRound sorts (or files) up to captureBatch captures, captureWorkers at a time; full says a whole batch was
 // taken up and more may be waiting.
-func (s *Component) captureRound(ctx context.Context, st captureWriter) (full bool) {
+func (s *Component) captureRound(ctx context.Context, st captureswire.Writer) (full bool) {
 	if !s.captureSortConfigured(ctx) {
 		return false
 	}
@@ -110,7 +110,7 @@ func (s *Component) captureRound(ctx context.Context, st captureWriter) (full bo
 		s.host.Logf("captures: read: %v", err)
 		return false
 	}
-	work := make(chan db.Capture)
+	work := make(chan captureswire.Capture)
 	var wg sync.WaitGroup
 	for range captureWorkers {
 		wg.Go(func() {
@@ -126,7 +126,9 @@ func (s *Component) captureRound(ctx context.Context, st captureWriter) (full bo
 	wg.Wait()
 	// Another round at once only when this one sorted something: captures waiting for their computer would make it
 	// spin.
-	return len(rows) == captureBatch && slices.ContainsFunc(rows, func(c db.Capture) bool { return c.Status == string(assistantwire.CaptureNew) })
+	return len(rows) == captureBatch && slices.ContainsFunc(rows, func(c captureswire.Capture) bool {
+		return c.Status == assistantwire.CaptureNew
+	})
 }
 
 // captureSortInput is the user message of a sorting call: data, never instructions (prompts/assistant/capture_sort.md).
@@ -154,7 +156,7 @@ type captureSortAnswer struct {
 }
 
 // captureNote is what the model reads of c: its text and its link, cut at captureNoteMax characters.
-func captureNote(c db.Capture) string {
+func captureNote(c captureswire.Capture) string {
 	note := strings.TrimSpace(strings.Join([]string{strings.TrimSpace(c.Text), strings.TrimSpace(c.URL)}, "\n"))
 	if utf8.RuneCountInString(note) > captureNoteMax {
 		note = string([]rune(note)[:captureNoteMax])
@@ -210,18 +212,20 @@ func captureSortOf(a captureSortAnswer, targets []Track, hint string) assistantw
 }
 
 // sortCapture sorts capture c and files it when it should be; a capture sorted before to be filed is only filed.
-func (s *Component) sortCapture(ctx context.Context, st captureWriter, c db.Capture) {
+func (s *Component) sortCapture(ctx context.Context, st captureswire.Writer, c captureswire.Capture) {
 	var sorted assistantwire.CaptureSort
-	if c.Status == string(assistantwire.CaptureSorted) && json.Unmarshal(c.Sort, &sorted) == nil && sorted.AutoFile {
-		s.fileCapture(ctx, st, c, sorted, s.captureCategories(ctx, []db.Capture{c})[c.ID])
+	if c.Status == assistantwire.CaptureSorted && json.Unmarshal(c.Sort, &sorted) == nil && sorted.AutoFile {
+		s.fileCapture(ctx, st, c, sorted, s.captureCategories(ctx, []captureswire.Capture{c})[string(c.ID)])
 		return
 	}
 	targets := s.captureTargets(ctx)
 	hint := ""
-	if c.SpaceHint != "" && slices.ContainsFunc(targets, func(e Track) bool { return e.Slug() == c.SpaceHint }) {
-		hint = c.SpaceHint
+	if spaceHint := string(c.SpaceHint); spaceHint != "" && slices.ContainsFunc(targets, func(e Track) bool {
+		return e.Slug() == spaceHint
+	}) {
+		hint = spaceHint
 	}
-	in := captureSortInput{Note: captureNote(c), Source: c.Source, Spaces: []captureSpace{}, Chosen: hint}
+	in := captureSortInput{Note: captureNote(c), Source: string(c.Source), Spaces: []captureSpace{}, Chosen: hint}
 	for _, e := range targets {
 		in.Spaces = append(in.Spaces, captureSpace{Slug: e.Slug(), Title: textfmt.OneLine(e.Title()), Description: textfmt.Clip(textfmt.OneLine(e.Description()), 200)})
 	}
@@ -233,9 +237,9 @@ func (s *Component) sortCapture(ctx context.Context, st captureWriter, c db.Capt
 		if ai.IsNotConfigured(err) || ctx.Err() != nil {
 			return // stays new: no try counted
 		}
-		status := string(assistantwire.CaptureNew)
+		status := assistantwire.CaptureNew
 		if c.Attempts+1 >= captureMaxAttempts {
-			status = string(assistantwire.CaptureFailed)
+			status = assistantwire.CaptureFailed
 		}
 		s.host.Logf("captures: sort %s: %v", c.ID, infotag.Failure(err))
 		if _, err := st.SetCaptureResult(ctx, c.ID, status, nil, nil, infotag.Failure(err), true); err != nil {
@@ -251,19 +255,19 @@ func (s *Component) sortCapture(ctx context.Context, st captureWriter, c db.Capt
 		cats = append(cats, e.DefaultCategories()...)
 	}
 	cats, _ = s.host.NormalCategories(cats)
-	tagged := s.keepCaptureTags(ctx, c.ID, cats, b.Model)
+	tagged := s.keepCaptureTags(ctx, string(c.ID), cats, b.Model)
 	raw, err := json.Marshal(sorted)
 	if err != nil {
 		return
 	}
-	changed, err := st.SetCaptureResult(ctx, c.ID, string(assistantwire.CaptureSorted), raw, nil, "", false)
+	changed, err := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureSorted, raw, nil, "", false)
 	if err != nil || !changed {
 		if err != nil {
 			s.host.Logf("captures: keep %s: %v", c.ID, err)
 		}
 		return
 	}
-	c.Status, c.Sort = string(assistantwire.CaptureSorted), raw
+	c.Status, c.Sort = assistantwire.CaptureSorted, raw
 	if sorted.AutoFile {
 		s.fileCapture(ctx, st, c, sorted, captureCats{cats: cats, tagged: tagged})
 	}
@@ -280,7 +284,7 @@ func (s *Component) keepCaptureTags(ctx context.Context, id string, cats []strin
 	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), infotag.StoreTimeout)
 	defer cancel()
-	if err := st.AddInfoCategories(wctx, db.InfoCategoryCapture, id, cats, infotag.ByModel, model); err != nil {
+	if err := st.AddInfoCategories(wctx, infotag.CategoryCapture, id, cats, infotag.ByModel, model); err != nil {
 		s.host.Logf("captures: tag %s: %v", id, err)
 		return false
 	}
@@ -293,12 +297,12 @@ var errNoTrackInbox = errors.New("the assistant's computer does not file into tr
 
 // fileCapture writes capture c into its track's inbox/ on the assistant's machine and pushes that it did. A track
 // that no longer takes captures leaves it sorted for the user; a write that fails is tried again later.
-func (s *Component) fileCapture(ctx context.Context, st captureWriter, c db.Capture, sorted assistantwire.CaptureSort, cats captureCats) {
+func (s *Component) fileCapture(ctx context.Context, st captureswire.Writer, c captureswire.Capture, sorted assistantwire.CaptureSort, cats captureCats) {
 	e, ok := s.captureTarget(ctx, sorted.Track)
 	if !ok {
 		sorted.AutoFile = false
 		if raw, err := json.Marshal(sorted); err == nil {
-			if _, err := st.SetCaptureResult(ctx, c.ID, string(assistantwire.CaptureSorted), raw, nil, "", false); err != nil {
+			if _, err := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureSorted, raw, nil, "", false); err != nil {
 				s.host.Logf("captures: keep %s: %v", c.ID, err)
 			}
 		}
@@ -310,7 +314,7 @@ func (s *Component) fileCapture(ctx context.Context, st captureWriter, c db.Capt
 	}
 	if err != nil {
 		s.host.Logf("captures: file %s into %q: %v", c.ID, e.Slug(), err)
-		if _, err2 := st.SetCaptureResult(ctx, c.ID, string(assistantwire.CaptureSorted), nil, nil, err.Error(), true); err2 != nil {
+		if _, err2 := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureSorted, nil, nil, err.Error(), true); err2 != nil {
 			s.host.Logf("captures: keep %s: %v", c.ID, err2)
 		}
 		return
@@ -319,7 +323,7 @@ func (s *Component) fileCapture(ctx context.Context, st captureWriter, c db.Capt
 	if err != nil {
 		return
 	}
-	changed, err := st.SetCaptureResult(ctx, c.ID, string(assistantwire.CaptureFiled), nil, raw, "", false)
+	changed, err := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureFiled, nil, raw, "", false)
 	if err != nil {
 		s.host.Logf("captures: keep %s: %v", c.ID, err)
 		return
@@ -331,7 +335,7 @@ func (s *Component) fileCapture(ctx context.Context, st captureWriter, c db.Capt
 
 // writeCaptureFile writes c as a file in track e's inbox/ on the assistant's machine and answers its path in the
 // track's directory.
-func (s *Component) writeCaptureFile(ctx context.Context, c db.Capture, sorted assistantwire.CaptureSort, e Track, cats captureCats) (string, error) {
+func (s *Component) writeCaptureFile(ctx context.Context, c captureswire.Capture, sorted assistantwire.CaptureSort, e Track, cats captureCats) (string, error) {
 	machine := s.host.OwnMachine(ctx)
 	if machine == "" || !s.host.TrackInboxNode(machine) {
 		return "", errNoTrackInbox
@@ -353,19 +357,19 @@ func (s *Component) writeCaptureFile(ctx context.Context, c db.Capture, sorted a
 }
 
 // captureFileName is c's file in a track's inbox/: the day it was captured, in the owner's zone, and its id.
-func captureFileName(c db.Capture, loc *time.Location) string {
-	return c.CreatedAt.In(loc).Format(time.DateOnly) + "-" + c.ID + ".md"
+func captureFileName(c captureswire.Capture, loc *time.Location) string {
+	return c.CreatedAt.In(loc).Format(time.DateOnly) + "-" + string(c.ID) + ".md"
 }
 
 // captureFileContent is c's file: a small front matter (its id, when, from where, its categories), its title, then
 // what was captured as it was.
-func captureFileContent(c db.Capture, sorted assistantwire.CaptureSort, cats []string) string {
+func captureFileContent(c captureswire.Capture, sorted assistantwire.CaptureSort, cats []string) string {
 	var b strings.Builder
 	b.WriteString("---\n")
-	b.WriteString("id: " + c.ID + "\n")
+	b.WriteString("id: " + string(c.ID) + "\n")
 	b.WriteString("captured_at: " + c.CreatedAt.UTC().Format(time.RFC3339) + "\n")
-	b.WriteString("source: " + c.Source + "\n")
-	b.WriteString("kind: " + c.Kind + "\n")
+	b.WriteString("source: " + string(c.Source) + "\n")
+	b.WriteString("kind: " + string(c.Kind) + "\n")
 	b.WriteString("categories: [" + strings.Join(cats, ", ") + "]\n")
 	b.WriteString("---\n\n")
 	if sorted.Title != "" {
@@ -385,15 +389,15 @@ func captureFileContent(c db.Capture, sorted assistantwire.CaptureSort, cats []s
 
 // pushCaptureFiled tells the owner a capture was filed, quietly (P2): where and its title, or, for a sensitive one,
 // only "1 capture".
-func (s *Component) pushCaptureFiled(ctx context.Context, c db.Capture, sorted assistantwire.CaptureSort, e Track, cats captureCats) {
+func (s *Component) pushCaptureFiled(ctx context.Context, c captureswire.Capture, sorted assistantwire.CaptureSort, e Track, cats captureCats) {
 	l := s.host.Lang(ctx)
 	s.host.PushCaptureSorted(ctx, assistantwire.Notification{Subtitle: "Persona", Title: i18n.T(l, "assistant-captures.push_title"),
-		Body: captureLine(l, c, sorted, e.Slug(), e.Title(), cats), Level: assistantwire.LevelP2, RelatedKey: "capture:" + c.ID})
+		Body: captureLine(l, c, sorted, e.Slug(), e.Title(), cats), Level: assistantwire.LevelP2, RelatedKey: "capture:" + string(c.ID)})
 }
 
 // captureLine is how a filed capture is told outside the capture list (a push, a briefing): its title and its track's
 // title (its slug when it has none), or only "1 capture" when it is sensitive.
-func captureLine(l i18n.Lang, c db.Capture, sorted assistantwire.CaptureSort, slug, trackTitle string, cats captureCats) string {
+func captureLine(l i18n.Lang, c captureswire.Capture, sorted assistantwire.CaptureSort, slug, trackTitle string, cats captureCats) string {
 	if cats.sensitive() {
 		return i18n.T(l, "assistant-captures.count", i18n.Args{"count": 1})
 	}

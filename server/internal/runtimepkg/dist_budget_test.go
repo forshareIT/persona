@@ -762,8 +762,10 @@ func TestDistBudget(t *testing.T) {
 	// pristine latest main packs 534,748 B with Go 1.27.1.
 	// The cross-client cold-replacement generation ledger (ma-review P2 follow-up to #34899) coexists
 	// with the #35225 receipt-inode/retry-on-replacement cold recovery in the same packed acp.js; the
-	// merged tree measures 535,634 B packed, the exact ceiling below (Go 1.27.1).
-	const budget = 535_634
+	// merged tree measures 535,634 B packed (Go 1.27.1).
+	// The #35225 ma-review follow-up keeps the warm-reconnect receipt inode on recovery retries and records
+	// the stale cause so the in-request retry stays cold-only; the packed tree measures 535,759 B.
+	const budget = 535_759
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

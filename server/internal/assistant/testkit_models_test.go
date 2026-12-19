@@ -176,7 +176,7 @@ func managedBusinessSnapshot(t *testing.T, s *Service, st *downStore) map[string
 	}
 	return out
 }
-func runManagedProfileTool(t *testing.T, s *Service, name string, args any, allow bool, check func(proto.Interaction), beforeAnswer func()) proto.ToolResult {
+func runManagedProfileTool(t *testing.T, s *Service, name string, args any, allow bool, check func(proto.Interaction), beforeAnswer func(), expectNotPending ...bool) proto.ToolResult {
 	t.Helper()
 	done := make(chan proto.ToolResult, 1)
 	go func() {
@@ -193,7 +193,7 @@ func runManagedProfileTool(t *testing.T, s *Service, name string, args any, allo
 		beforeAnswer()
 	}
 	raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-	if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
+	if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: card.ID, Answer: raw}); slices.Contains(expectNotPending, true) != errors.Is(err, errNotPending) || (!slices.Contains(expectNotPending, true) && err != nil) {
 		t.Fatal(err)
 	}
 	select {

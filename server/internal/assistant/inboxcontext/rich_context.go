@@ -42,8 +42,9 @@ var (
 	aiSelfIntroRe = lazyre.New(`(?i)我是.{0,12}(?:AI\s*助手|人工智能|Agent)|借用.{0,12}飞书账号|等我本人看到再说|得我本人来|\b(?:i am an ai assistant|i'm an ai assistant|as an ai assistant|wait until i see it myself)\b|AI\s*アシスタント|本人が確認してから|自分では決められないので本人`)
 	// i18n-ignore: parses KB archived message lines with ASCII or full-width colon
 	kbMsgLineRe = lazyre.New(`^- (\d{2}:\d{2}) ([^:：]+)[:：]\s*(.*)$`)
-	// i18n-ignore: detects media/system/recalled placeholders (and optional attachment suffix) in archived chat lines
-	mediaPlaceholderRe = lazyre.New(`(?i)^(?:\[(?:图片|表情|语音|视频|文件|卡片|系统|已撤回|附件|image|sticker|audio|video|file|card|system|recalled|attachment)\]\s*)+$`)
+	// i18n-ignore: detects non-card media/system/recalled placeholders and combined media+card placeholders in archived chat lines
+	mediaPlaceholderRe      = lazyre.New(`(?i)^(?:\[(?:图片|表情|语音|视频|文件|系统|已撤回|附件|image|sticker|audio|video|file|system|recalled|attachment)\]\s*)+$`)
+	draftNoisePlaceholderRe = lazyre.New(`(?i)^(?:\[(?:图片|表情|语音|视频|文件|卡片|系统|已撤回|附件|image|sticker|audio|video|file|card|system|recalled|attachment)\]\s*)+$`) // i18n-ignore: excludes media/card/mixed placeholders from owner style and peer lexicon
 )
 
 // ItemSnapshot holds the immutable InboxItem slice needed to assemble local rich context

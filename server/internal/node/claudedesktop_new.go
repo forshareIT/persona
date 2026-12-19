@@ -1,10 +1,8 @@
 package node
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,14 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/proto"
 	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
@@ -90,17 +85,7 @@ var (
 // desktopSeedEnv is env without what makes a claude another's: a running Claude Code's variables and the assistant's
 // (agentenv.go), and a config directory of its own, so the transcript is where the app looks (~/.claude).
 func desktopSeedEnv(env []string) []string {
-	drop := map[string]bool{"CLAUDE_CONFIG_DIR": true, "CODEX_HOME": true, "ELECTRON_RUN_AS_NODE": true}
-	for _, k := range assistantOnlyEnvNames() {
-		drop[k] = true
-	}
-	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
-		k, _, _ := strings.Cut(kv, "=")
-		if runtime.GOOS == "windows" {
-			k = strings.ToUpper(k)
-		}
-		return drop[k]
-	})
+	return desktop.SeedEnv(env, assistantOnlyEnvNames())
 }
 
 // desktopKeepsSessions: the desktop app on this computer keeps Claude Code sessions (its index directory is there), so
@@ -430,57 +415,13 @@ func (n *Node) desktopPlanReady(id string) bool {
 // lowers bypassPermissions to acceptEdits for an imported session (measured in Claude.app 5.11492.5); auto it keeps,
 // unless device policy withholds auto mode. So no mode, and bypassPermissions, which the app would not keep, start in
 // auto, the mode closest to it the app runs an imported session in; default, acceptEdits, auto and plan are kept as asked.
-func desktopStartMode(mode string) string {
-	switch mode {
-	case "default", "acceptEdits", "auto", "plan":
-		return mode
-	}
-	return "auto"
-}
+func desktopStartMode(mode string) string { return desktop.StartMode(mode) }
 
 // stampDesktopMode writes mode as the permissionMode of the user lines of the transcript at path that name none (the
 // seed's: the CLI writes no mode on a local command's lines, whatever --permission-mode says), so the app imports the
-// session in it. Every other line is kept byte for byte, and the file is replaced whole.
+// session in it. The byte transform lives in agentexec/claude/desktop; the node supplies its atomic writer.
 func stampDesktopMode(path, mode string) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	field := []byte(`{"permissionMode":` + strconv.Quote(mode) + `,`)
-	lines := bytes.SplitAfter(b, []byte("\n"))
-	stamped, lastMode := false, ""
-	for i, line := range lines {
-		body := bytes.TrimRight(line, "\r\n")
-		var row struct {
-			Type           string  `json:"type"`
-			PermissionMode *string `json:"permissionMode"`
-		}
-		if len(body) < 2 || body[0] != '{' || json.Unmarshal(body, &row) != nil || row.Type != "user" {
-			continue
-		}
-		if row.PermissionMode != nil {
-			if *row.PermissionMode != "" {
-				lastMode = *row.PermissionMode
-			}
-			continue
-		}
-		next := append(append(slices.Clone(field), body[1:]...), line[len(body):]...)
-		if !json.Valid(bytes.TrimRight(next, "\r\n")) {
-			continue
-		}
-		lines[i] = next
-		stamped, lastMode = true, mode
-	}
-	if mode == proto.ModePlan && lastMode != mode {
-		return errors.New("the transcript could not be stamped in plan mode")
-	}
-	if !stamped {
-		if lastMode == mode {
-			return nil // a retry after the mode was already written
-		}
-		return errors.New("the transcript has no user line to carry it")
-	}
-	return writeFileAtomic(path, bytes.Join(lines, nil))
+	return desktop.StampMode(path, mode, writeFileAtomic)
 }
 
 // firstDesktopMessage reports delivery before the creation request is acknowledged.
@@ -561,28 +502,11 @@ func (n *Node) desktopScratchDir() string {
 // (assistant/agentnaming/desktop_start_naming.go): its folder's name, as a start with no message always had. The
 // first message no longer names it (#13728): an instruction template or pasted context made an unreadable title, and
 // the title said nothing of the task.
-func desktopPlaceholderTitle(dir string) string {
-	return filepath.Base(dir)
-}
+func desktopPlaceholderTitle(dir string) string { return desktop.PlaceholderTitle(dir) }
 
 // desktopTitleMax is how many characters of the first message name a new chat in the Codex App's sidebar.
-const desktopTitleMax = 40
+const desktopTitleMax = desktop.TitleMax
 
 // desktopTitle names a new chat of the Codex App (codexapp_new.go): the first line of its first message, spaces
 // folded, cut at desktopTitleMax characters; with no message, its folder's name.
-func desktopTitle(prompt, dir string) string {
-	line := ""
-	for _, l := range strings.Split(prompt, "\n") {
-		if l = strings.Join(strings.FieldsFunc(l, unicode.IsSpace), " "); l != "" {
-			line = l
-			break
-		}
-	}
-	if line == "" {
-		return filepath.Base(dir)
-	}
-	if utf8.RuneCountInString(line) > desktopTitleMax {
-		line = strings.TrimSpace(string([]rune(line)[:desktopTitleMax])) + "…"
-	}
-	return line
-}
+func desktopTitle(prompt, dir string) string { return desktop.PromptTitle(prompt, dir) }

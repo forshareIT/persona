@@ -265,8 +265,9 @@ func TestPostgresApprovalRevalidatesIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := service.Action(ctx, assistant.Action{Op: "answer", InteractionID: card.ID, Answer: answer}); err != nil {
-				t.Fatal(err)
+			res, err := service.Action(ctx, assistant.Action{Op: "answer", InteractionID: card.ID, Answer: answer})
+			if wantEnded := mutation != "approved"; (err != nil) != wantEnded || (wantEnded && res.OK) {
+				t.Fatalf("answer mutation=%q res=%+v err=%v", mutation, res, err)
 			}
 			select {
 			case result := <-done:

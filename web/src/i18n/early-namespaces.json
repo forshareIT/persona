@@ -379,6 +379,8 @@
   "lib-answered.ended_dismissed",
   "lib-answered.ended_expired",
   "lib-answered.ended_generic",
+  "lib-answered.ended_not_applied",
+  "lib-answered.ended_stale",
   "lib-answered.entered",
   "lib-answered.handled",
   "lib-answered.held_declined",

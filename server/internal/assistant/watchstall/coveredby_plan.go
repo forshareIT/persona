@@ -19,7 +19,7 @@ func NewPlan(sourceID, key, reason string, hours int) Plan {
 // SourceID is the covered source task.
 func (p Plan) SourceID() string { return p.sourceID }
 
-// Key is the durable idempotency marker key.
+// Key is the durable idempotency marker key, which also carries the episode segment.
 func (p Plan) Key() string { return p.key }
 
 // Reason is long_park or no_progress.

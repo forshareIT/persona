@@ -48,6 +48,11 @@ const (
 	ByUser  = db.InfoCategoryByUser
 )
 
+// CategoryCapture is the info-category kind of a quick capture's tags; its ref is the capture id
+// (assistant_captures). It is re-exported here so the capture component names the kind through this
+// package without importing internal/db itself.
+const CategoryCapture = db.InfoCategoryCapture
+
 // NoneTagged is the category kept for a conversation tagged with none: it says the conversation was tagged, and is no
 // category (normalization leaves it out).
 const NoneTagged = ""

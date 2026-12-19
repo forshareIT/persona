@@ -80,7 +80,26 @@ func newCatalogHarness(t *testing.T, launch string, alternate bool) *catalogHarn
 	if alternate {
 		profile = t.TempDir()
 	}
-	harness := &catalogHarness{t: t, home: filepath.Join(profile, ".codex"), trace: t.TempDir(), cwd: identity.HealthDir(home), digest: launch, states: map[string]json.RawMessage{}}
+	codexHome := filepath.Join(profile, ".codex")
+	trace := t.TempDir()
+	for name, value := range map[string]string{
+		"PERSONA_AGENT": "", "PERSONA_ASSISTANT": "", "PERSONA_CURSOR_HOME": "", "PERSONA_CONFIG": "",
+		"HERDR_SOCKET_PATH": filepath.Join(home, "herdr.sock"), "HERDR_SESSION": "", "CLAUDE_CONFIG_DIR": "",
+		"XDG_CONFIG_HOME": filepath.Join(home, ".config"), "XDG_DATA_HOME": filepath.Join(home, ".local", "share"), "XDG_CACHE_HOME": filepath.Join(home, ".cache"),
+		"HOME": home, "ZDOTDIR": home, "SHELL": "/bin/sh", "PATH": filepath.Join(home, "bin") + ":/usr/bin:/bin",
+		"CODEX_HOME": codexHome, "PERSONA_HOME": "", "PERSONA_NODE_E2E_ALLOW_TEMP_CODEX_HOMES": "1",
+		"PERSONA_FAKE_CODEX_THREAD":  rawThread,
+		"PERSONA_FAKE_CODEX_ADDRESS": filepath.Join(home, "address"), "PERSONA_FAKE_CODEX_TRACE": trace,
+		"PERSONA_FAKE_CODEX_COMPLETE": "1", "PERSONA_FAKE_CODEX_LAZY": "1", "PERSONA_FAKE_CODEX_LOOKUP_HOME": "",
+		"PERSONA_SKILLS_DIR": filepath.Join(home, "skills"), "PERSONA_PLUGIN_SKILLS_DIR": filepath.Join(home, "plugin-skills"),
+	} {
+		t.Setenv(name, value)
+		if strings.HasPrefix(name, "PERSONA_") {
+			_, legacy := compat.EnvNames(name)
+			t.Setenv(legacy, value)
+		}
+	}
+	harness := &catalogHarness{t: t, home: codexHome, trace: trace, cwd: identity.HealthDir(home), digest: launch, states: map[string]json.RawMessage{}}
 	for _, directory := range []string{filepath.Join(home, "bin"), harness.cwd} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
 			t.Fatal(err)
@@ -92,22 +111,6 @@ func newCatalogHarness(t *testing.T, launch string, alternate bool) *catalogHarn
 	}
 	script := "#!/bin/sh\nexec '" + strings.ReplaceAll(executable, "'", "'\\''") + "' -test.run='^TestFakeCodexAppServer$'\n"
 	fakeexe.Write(t, filepath.Join(home, "bin", "codex"), script)
-	for name, value := range map[string]string{
-		"PERSONA_AGENT": "", "PERSONA_ASSISTANT": "", "PERSONA_CURSOR_HOME": "", "PERSONA_CONFIG": "",
-		"HERDR_SOCKET_PATH": filepath.Join(home, "herdr.sock"), "HERDR_SESSION": "", "CLAUDE_CONFIG_DIR": "",
-		"XDG_CONFIG_HOME": filepath.Join(home, ".config"), "XDG_DATA_HOME": filepath.Join(home, ".local", "share"), "XDG_CACHE_HOME": filepath.Join(home, ".cache"),
-		"HOME": home, "ZDOTDIR": home, "SHELL": "/bin/sh", "PATH": filepath.Join(home, "bin") + ":/usr/bin:/bin",
-		"CODEX_HOME": harness.home, "PERSONA_HOME": "", "PERSONA_FAKE_CODEX_THREAD": rawThread,
-		"PERSONA_FAKE_CODEX_ADDRESS": filepath.Join(home, "address"), "PERSONA_FAKE_CODEX_TRACE": harness.trace,
-		"PERSONA_FAKE_CODEX_COMPLETE": "1", "PERSONA_FAKE_CODEX_LAZY": "1", "PERSONA_FAKE_CODEX_LOOKUP_HOME": "",
-		"PERSONA_SKILLS_DIR": filepath.Join(home, "skills"), "PERSONA_PLUGIN_SKILLS_DIR": filepath.Join(home, "plugin-skills"),
-	} {
-		t.Setenv(name, value)
-		if strings.HasPrefix(name, "PERSONA_") {
-			_, legacy := compat.EnvNames(name)
-			t.Setenv(legacy, value)
-		}
-	}
 	native, err := node.New("fixture")
 	if err != nil {
 		t.Fatal(err)

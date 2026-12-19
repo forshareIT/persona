@@ -1296,10 +1296,9 @@ func (c *Component) ToolScheduleFollowup(ctx context.Context, machine, sessionID
 		}
 		if saveErr != nil {
 			if !errors.Is(saveErr, ErrTaskSelectionsOwner) {
-				_, _ = c.DeleteTask(context.WithoutCancel(applyCtx), task.ID) // a task that cannot run with what was asked is not left behind
-			}
-			if fromCard {
-				return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, saveErr)
+				if _, delErr := c.DeleteTask(context.WithoutCancel(applyCtx), task.ID); delErr == nil && fromCard {
+					return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, saveErr)
+				}
 			}
 			return "", saveErr
 		}
@@ -2320,10 +2319,9 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 		}
 		if saveErr != nil {
 			if i < 0 && !errors.Is(saveErr, ErrTaskSelectionsOwner) {
-				_, _ = s.DeleteTask(context.WithoutCancel(applyCtx), t.ID) // a task that cannot run with what was asked is not left behind
-			}
-			if checkStale {
-				return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, saveErr)
+				if _, delErr := s.DeleteTask(context.WithoutCancel(applyCtx), t.ID); delErr == nil && checkStale {
+					return "", fmt.Errorf("%w: %v", approvalops.ErrNotApplied, saveErr)
+				}
 			}
 			return "", saveErr
 		}

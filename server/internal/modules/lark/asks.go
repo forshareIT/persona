@@ -74,15 +74,7 @@ func (s core) botCardLook(ctx context.Context, id string) (ix proto.Interaction,
 	return proto.Interaction{}, false, false
 }
 
-// finalStatus: how an interaction ended for good (InteractionsGet's status); "pending" (in the history, not up yet)
-// and "" (no record, or the history could not be read) are not.
-func finalStatus(status string) bool {
-	switch status {
-	case "resolved", "dismissed", "expired", "cancelled":
-		return true
-	}
-	return false
-}
+func finalStatus(status string) bool { return botcard.IsFinalInteractionStatus(status) }
 
 // interactionEnded: the card's exact occurrence ended (interaction.ended came), maybe while it was being sent.
 func (s core) interactionEnded(ix proto.Interaction) bool {
@@ -524,7 +516,7 @@ func (s core) feishuCardBack(ix proto.Interaction, grace time.Duration) {
 func (s core) botCardDone(ctx context.Context, messageID string, ix proto.Interaction, how string) {
 	if err := s.botUpdateCard(ctx, messageID, s.answeredCard(ctx, ix, how)); err != nil {
 		s.logf("bots: close card %s: %v", ix.ID, err)
-		s.botNote(ctx, messageID, "✓ "+how)
+		s.botNote(ctx, messageID, botcard.ClosedOutcomeNote(s.botLang(ctx), how))
 	}
 }
 

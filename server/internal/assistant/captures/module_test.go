@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/captureswire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 )
 
@@ -32,20 +32,20 @@ type moduleStore struct {
 	rounds chan struct{}
 }
 
-func (s *moduleStore) InsertCapture(context.Context, db.Capture) (db.Capture, bool, error) {
-	return db.Capture{}, false, nil
+func (s *moduleStore) InsertCapture(context.Context, captureswire.Capture) (captureswire.Capture, bool, error) {
+	return captureswire.Capture{}, false, nil
 }
-func (s *moduleStore) Captures(context.Context, db.CaptureFilter) ([]db.Capture, error) {
+func (s *moduleStore) Captures(context.Context, captureswire.Filter) ([]captureswire.Capture, error) {
 	return nil, nil
 }
-func (s *moduleStore) CapturesToSort(context.Context, int, int) ([]db.Capture, error) {
+func (s *moduleStore) CapturesToSort(context.Context, int, int) ([]captureswire.Capture, error) {
 	select {
 	case s.rounds <- struct{}{}:
 	default:
 	}
 	return nil, nil // no rows: the round ends without a model call
 }
-func (s *moduleStore) SetCaptureResult(context.Context, string, string, []byte, []byte, string, bool) (bool, error) {
+func (s *moduleStore) SetCaptureResult(context.Context, captureswire.CaptureID, assistantwire.CaptureStatus, []byte, []byte, string, bool) (bool, error) {
 	return true, nil
 }
 

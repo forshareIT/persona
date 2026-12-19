@@ -203,7 +203,7 @@ func TestMCPMenuStaleApproval(t *testing.T) {
 			}
 			writes = 1
 		}
-		answerCard(t, t.Context(), s, card.ID, true)
+		answerCardExpectEnded(t, t.Context(), s, card.ID, true)
 		if got := <-done; !strings.Contains(labResultText(got), "fresh approval") {
 			t.Fatalf("stale approval: %s", labResultText(got))
 		}
@@ -307,7 +307,11 @@ func TestMCPMenuCASConflict(t *testing.T) {
 		st.beforeCAS = func() {
 			g.Put(t, st, settings.ProfileKey, assistant.Settings{PinnedDirectionsMigrated: true, UILabs: w.UILabs{MainContextMenu: w.LabOff}})
 		}
-		answerCard(t, t.Context(), s, card.ID, true)
+		if args == menuBatch {
+			answerCard(t, t.Context(), s, card.ID, true)
+		} else {
+			answerCardExpectEnded(t, t.Context(), s, card.ID, true)
+		}
 		res := <-done
 		text := labResultText(res)
 		if args == menuBatch {

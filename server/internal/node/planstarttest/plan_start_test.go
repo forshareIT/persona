@@ -1687,6 +1687,7 @@ func TestReadonlyClaudeSecretTicketSessionClearAndFork(t *testing.T) {
 	})
 
 	t.Run("engine_switch_from_readonly_claude_to_codex_and_back_to_claude", func(t *testing.T) {
+		t.Setenv("PERSONA_NODE_E2E_ALLOW_TEMP_CODEX_HOMES", "1")
 		sid := "15151515-1515-4151-8151-151515151515"
 		codexSID := "16161616-1616-4161-8161-161616161616"
 		var putsMu sync.Mutex

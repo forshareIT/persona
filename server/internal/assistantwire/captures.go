@@ -23,7 +23,14 @@ type CaptureID string
 // CaptureClientID is a device's own id for one capture, sent again with every retry so an offline queue delivers once.
 type CaptureClientID string
 
-// Where a capture comes from (CaptureCreate.Source).
+// CaptureSource is where a capture came from (CaptureCreate.Source). The CaptureSource* constants below are the known
+// values; they stay untyped string constants so they also fill the plain-string CaptureCreate.Source field and the
+// validation lists without a conversion, while a strongly typed port can use CaptureSource. A source a newer peer
+// made up keeps its raw string.
+type CaptureSource string
+
+// Where a capture comes from (CaptureCreate.Source). The constants are untyped on purpose: they assign to both the
+// plain string field and CaptureSource without conversions.
 const (
 	CaptureSourceShareIOS     = "share_ios"
 	CaptureSourceShareAndroid = "share_android"

@@ -223,6 +223,7 @@ export class AgentDecisionQueue {
         const senderErr=outboundSenderErrorKey(errStatus, errCode, errBody, errMsg);
         this.error=Wire.bool(data,'resultUnknown') ? 'result_unknown' : Wire.bool(data,'resultPending') ? 'pending' :
           senderErr ? senderErr :
+          errStatus === 410 ? 'request_updated' :
           ['secret_handoff_elsewhere','secret_run_env_elsewhere','secret_run_card_only','secret_handoff_card_only','outbound_card_only'].includes(errCode) ? errCode : 'failed';
       }
     } finally {

@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
@@ -719,4 +720,66 @@ func clipRunes(s string, n int) string {
 func MarkdownLinkOK(u string) bool {
 	p, err := url.Parse(u)
 	return err == nil && u != "" && (p.Scheme == "http" || p.Scheme == "https") && p.Host != "" && !strings.ContainsAny(u, "() \t\r\n")
+}
+
+// ClosedOutcomeApplied reports whether how represents an applied/answered outcome rather than a terminal
+// non-applied state (expired, withdrawn, stale, not_applied, caller_gone, failed, or generic ended).
+func ClosedOutcomeApplied(l i18n.Lang, how string) bool {
+	for _, key := range []string{
+		"assistant-answered.ended_stale",
+		"assistant-answered.ended_not_applied",
+		"assistant-answered.ended_caller_gone",
+		"assistant-answered.ended_failed",
+		"assistant-feishu_cards.card_expired",
+		"assistant-feishu_cards.card_withdrawn",
+		"assistant-channels.ended",
+	} {
+		if how == i18n.T(l, key) {
+			return false
+		}
+	}
+	return true
+}
+
+// ClosedOutcomeMarkdown formats a closed interaction card's outcome line without a checkmark for non-applied states.
+func ClosedOutcomeMarkdown(l i18n.Lang, how string) string {
+	escaped := EscapeMarkdown(how)
+	if !ClosedOutcomeApplied(l, how) {
+		return "**" + escaped + "**"
+	}
+	return "**✓ " + escaped + "**"
+}
+
+// ClosedOutcomeNote formats the plain-text fallback reply when a closed card edit fails.
+func ClosedOutcomeNote(l i18n.Lang, how string) string {
+	if !ClosedOutcomeApplied(l, how) {
+		return how
+	}
+	return "✓ " + how
+}
+
+// EndedKey returns reason when non-empty, otherwise status, for ended copy and toast classification.
+func EndedKey(status, reason string) string {
+	if reason != "" {
+		return reason
+	}
+	return status
+}
+
+// EndedToastType picks the toast kind for a non-applied resolve receipt (never "success").
+func EndedToastType(key string) string {
+	switch key {
+	case "stale", "not_applied", "caller_gone", "failed", "expired", "cancelled":
+		return "warning"
+	}
+	return "info"
+}
+
+// IsFinalInteractionStatus reports whether status is a terminal InteractionsGet status.
+func IsFinalInteractionStatus(status string) bool {
+	switch status {
+	case "resolved", "dismissed", "expired", "cancelled", "stale", "failed":
+		return true
+	}
+	return false
 }

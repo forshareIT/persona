@@ -972,6 +972,8 @@
         "last_text": {"type": "string", "maxLength": 4000, "description": "The newest message's full text, at most 4000 characters, for matching watch-rule keywords; preview stays the short display line. Without it the hub matches against preview."},
         "mentioned": {"type": "boolean", "description": "The thing's new messages @-mention the owner by the owner's own identity, which watch rules and source pre-filters match with the mention term \"me\". An @all alone, a mention of a bot, or a mention of someone with the owner's display name is not one. Optional: an older hub ignores it."},
         "context": {"type": "string", "description": "The thread as text, for triage, drafting and the AI twin."},
+        "content_coverage": {"$ref": "#/$defs/ConnectorContentCoverage"},
+        "content_coverage_reason": {"type": "string", "maxLength": 120, "description": "Short machine code explaining partial or opaque content extraction."},
         "at": {"type": "string", "format": "date-time"},
         "last": {"type": "string", "description": "Marks the newest move: a different last adds to the open item."},
         "legacy_last": {"type": "string", "description": "The previous connector program's cursor for this activity. An open item still holding it can take last without counting a move."},
@@ -1003,6 +1005,12 @@
         "channel": {"$ref": "#/$defs/ConnectorThingChannel"}
       },
       "required": ["thread", "kind"]
+    },
+    "ConnectorContentCoverage": {
+      "description": "Worst extracted visibility across the item's new activity batch (opaque > partial > full).",
+      "type": "string",
+      "enum": ["full", "partial", "opaque"],
+      "x-enum": "closed"
     },
     "ConnectorCommitOID": {
       "type": "string",

@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
+	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -194,18 +195,13 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 	return mux
 }
 
-// writeEnded answers a resolve of an interaction that is over already. Answered (or handed back, and handed back
-// again) it is the same outcome as the first time: 200 with already and the answer as the history keeps it, so the
-// app shows the card as answered rather than an error — the first answer's event may not have reached it. Otherwise
-// (expired, withdrawn, handed back, or unknown) 410, with how it ended when the history knows. An extension's token
-// (ext) is not given the answer: it may be a card of a space hidden from extensions or hold what was typed into a
-// card's fields, which the history does not show it either (docs/extensions/extensions.md "Never shown to
-// extensions").
+// writeEnded answers a resolve of an ended interaction: 200 with already when already resolved (or same dismiss/cancel),
+// else 410 with status/code/reason. Extensions (ext) never receive resolution fields (docs/extensions/extensions.md).
 func (s *Service) writeEnded(ctx context.Context, w http.ResponseWriter, id string, r proto.Resolution, err error, ext bool) {
-	var status string
+	var status, code, reason string
 	var kept *proto.Resolution
 	if just := (*answeredJustNow)(nil); errors.As(err, &just) {
-		status, kept = just.status, &just.kept // answered a moment ago: the history may not have it yet (#1230)
+		status, code, reason, kept = just.status, just.code, just.reason, &just.kept // just settled (#1230)
 	} else if st := s.fleetStore(); st != nil {
 		ctx, cancel := context.WithTimeout(ctx, historyTimeout)
 		status, kept, _ = st.InteractionOutcome(ctx, id)
@@ -224,9 +220,17 @@ func (s *Service) writeEnded(ctx context.Context, w http.ResponseWriter, id stri
 		apierr.WriteCode(w, http.StatusGone, proto.CodexAnswerGone, i18n.Err("assistant-codex_delivery.gone"))
 		return
 	}
-	body := apierr.Body(http.StatusGone, "", err)
+	if code == "" {
+		if c, rr, key := fleetview.EndedReasonMeta(status, kept); c != "" {
+			code, reason, err = c, rr, i18n.Err(key)
+		}
+	}
+	body := apierr.CodeBody(w, http.StatusGone, code, err)
 	if status != "" && status != "pending" {
 		body["status"] = status
+	}
+	if reason != "" {
+		body["reason"] = reason
 	}
 	apierr.WriteBody(w, http.StatusGone, body)
 }
@@ -390,7 +394,7 @@ func (s *Service) localFleetAppCall(ctx context.Context, p AppCall) (json.RawMes
 		if ix, ok := s.pendingIx(a.InteractionID); ok {
 			out = map[string]any{"interaction": ix, "ok": true}
 		} else {
-			out = map[string]any{"ok": false, "status": s.interactionOutcome(ctx, a.InteractionID)}
+			out = interactionEndedReceipt(s, ctx, a.InteractionID)
 		}
 	case assistantwire.InteractionsAnswer:
 		ok, attributionSent, err := s.answerQuestion(ctx, a.MachineID, a.SessionID, a.InteractionID, a.Answers, a.Reason, a.SourceSession)
@@ -438,7 +442,7 @@ func (s *Service) channelResolveAt(ctx context.Context, ch, id string, r proto.R
 	id = strings.TrimSpace(id)
 	ix, ok := s.pendingIx(id)
 	if !ok {
-		return map[string]any{"ok": false, "status": s.interactionOutcome(ctx, id)}, nil
+		return interactionEndedReceipt(s, ctx, id), nil
 	}
 	if expected != nil && !ix.CreatedAt.Equal(*expected) {
 		return map[string]any{"ok": false, "status": "stale"}, nil
@@ -482,7 +486,7 @@ func (s *Service) channelResolveAt(ctx context.Context, ch, id string, r proto.R
 		expectation := &interactionExpectation{occurrence: &ix}
 		if err := s.resolveOwnerProposalAt(ctx, ix, r, ownerActionCardProof(ix, ch), expectation); err != nil {
 			if errors.Is(err, errNotPending) {
-				return map[string]any{"ok": false, "status": s.endedStatus(ctx, id, err)}, nil
+				return endedReceipt(s, ctx, id, err), nil
 			}
 			return nil, err
 		}
@@ -501,7 +505,7 @@ func (s *Service) channelResolveAt(ctx context.Context, ch, id string, r proto.R
 	}
 	if err != nil {
 		if errors.Is(err, errNotPending) {
-			return map[string]any{"ok": false, "status": s.endedStatus(ctx, id, err)}, nil
+			return endedReceipt(s, ctx, id, err), nil
 		}
 		return nil, err
 	}
@@ -526,7 +530,7 @@ func (s *Service) channelClarifyAt(ctx context.Context, ch, id, text, clientMsgI
 	}
 	ix, ok := s.pendingIx(id)
 	if !ok {
-		return map[string]any{"ok": false, "status": s.interactionOutcome(ctx, id)}, nil
+		return interactionEndedReceipt(s, ctx, id), nil
 	}
 	if expected != nil && !ix.CreatedAt.Equal(*expected) {
 		return map[string]any{"ok": false, "status": "stale"}, nil

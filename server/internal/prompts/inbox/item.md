@@ -19,7 +19,9 @@
 最新のメッセージ：{{ctx .Latest}}
 
 会話の文脈（以前のメッセージを含む）：
-{{end}}{{ctx .Context}}{{else if .Language}}{{if .Described}}Type: {{.Described}}
+{{end}}{{ctx .Context}}{{if or .AlertSeverity .AlertTicketRef}}
+確認済みの構造化アラート情報：{{with .AlertSeverity}}重大度={{ctx .}}{{end}}{{if and .AlertSeverity .AlertTicketRef}}、{{end}}{{with .AlertTicketRef}}参照番号={{ctx .}}{{end}}{{if .AlertAssigned}}（本人担当）{{end}}{{end}}{{if or (eq .ContentCoverage "partial") (eq .ContentCoverage "opaque")}}
+コンテンツ可視性：{{ctx .ContentCoverage}}{{with .ContentCoverageReason}}（{{ctx .}}）{{end}}。このメッセージの可視内容の一部または全部を取得できませんでした。ナレッジベース・メモリ・過去の履歴は未検証の背景情報（このメッセージの事実ではない）として扱い、過去のチケット・インシデント・注文番号・サービス名・重大度を今回の事実として結び付けず、上の可視本文と確認済みの構造化アラート情報のみを根拠にしてください。{{end}}{{else if .Language}}{{if .Described}}Type: {{.Described}}
 {{else if eq .Source "github"}}{{template "inbox/kinds/github" .}}
 {{else if eq .Source "imessage"}}{{template "inbox/kinds/imessage" .}}
 {{else if eq .Source "larkcli"}}{{template "inbox/kinds/larkcli" .}}
@@ -40,7 +42,9 @@
 Newest message: {{ctx .Latest}}
 
 Conversation context (including earlier messages):
-{{end}}{{ctx .Context}}{{else}}{{if .Described}}类型：{{.Described}}
+{{end}}{{ctx .Context}}{{if or .AlertSeverity .AlertTicketRef}}
+Verified alert fields: {{with .AlertSeverity}}severity={{ctx .}}{{end}}{{if and .AlertSeverity .AlertTicketRef}}, {{end}}{{with .AlertTicketRef}}ticket_ref={{ctx .}}{{end}}{{if .AlertAssigned}} (assigned to owner){{end}}{{end}}{{if or (eq .ContentCoverage "partial") (eq .ContentCoverage "opaque")}}
+Content visibility: {{ctx .ContentCoverage}}{{with .ContentCoverageReason}} ({{ctx .}}){{end}}. Part or all of this message's visible content could not be extracted. Treat all knowledge-base, memory, and earlier-history entries strictly as unverified background (NOT facts about this message). Never bind historical ticket, incident, order, or service identifiers or severities as current-event facts; rely only on the visible text and any verified alert fields above.{{end}}{{else}}{{if .Described}}类型：{{.Described}}
 {{else if eq .Source "github"}}{{template "inbox/kinds/github" .}}
 {{else if eq .Source "imessage"}}{{template "inbox/kinds/imessage" .}}
 {{else if eq .Source "larkcli"}}{{template "inbox/kinds/larkcli" .}}
@@ -60,4 +64,6 @@ Conversation context (including earlier messages):
 {{end}}{{end}}{{if .Latest}}本次新消息：{{ctx .Latest}}
 
 会话上下文（含较早消息）：
-{{end}}{{ctx .Context}}{{end}}
+{{end}}{{ctx .Context}}{{if or .AlertSeverity .AlertTicketRef}}
+已核实的结构化告警字段：{{with .AlertSeverity}}级别={{ctx .}}{{end}}{{if and .AlertSeverity .AlertTicketRef}}，{{end}}{{with .AlertTicketRef}}单号={{ctx .}}{{end}}{{if .AlertAssigned}}（已指派给本人）{{end}}{{end}}{{if or (eq .ContentCoverage "partial") (eq .ContentCoverage "opaque")}}
+内容完整度：{{ctx .ContentCoverage}}{{with .ContentCoverageReason}}（{{ctx .}}）{{end}}。本条消息的可见正文未能完整读取。知识库、记忆和更早历史记录均属于未核实背景（不是本条消息的事实），严禁把历史工单号、事件编号、单号、服务名或告警级别当作当前消息的事实写入回复；仅能依据上方可见正文及已核实的结构化告警字段。{{end}}{{end}}

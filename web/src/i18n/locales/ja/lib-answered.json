@@ -21,6 +21,8 @@
   "question_closed": "回答せずに質問を閉じました",
   "ended_cancelled": "コンピューター側でこのリクエストが取り消されたため、回答は届きませんでした",
   "ended_dismissed": "このリクエストはコンピューターに戻されたため、回答は届きませんでした",
+  "ended_stale": "この承認は失効しているため、実行されませんでした",
+  "ended_not_applied": "このリクエストは実行されませんでした",
   "ended_generic": "このリクエストは終了したため、回答は届きませんでした",
   "elicitation_submitted": "送信済み",
   "elicitation_opened": "リンクを開いて続行",

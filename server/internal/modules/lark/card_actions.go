@@ -468,18 +468,16 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 		Interaction proto.Interaction `json:"interaction"`
 		OK          bool              `json:"ok"`
 		Status      string            `json:"status"`
+		Reason      string            `json:"reason"`
 	}
 	if err := s.appCallTo(ctx, assistantwire.AppInteractions, InteractionsGet, map[string]any{"interaction_id": id}, &got); err != nil {
 		return toast("error", clip(oneLine(err.Error()), 80))
 	}
+	key := botcard.EndedKey(got.Status, got.Reason)
 	if !got.OK && !finalStatus(got.Status) {
-		// Not up now, but not known to be over either (in the history, not restored yet; or the history could not
-		// say): the card stays as it is.
-		return toast("info", s.h.EndedText(l, got.Status, "assistant-feishu_cards.already_handled"))
+		return toast(botcard.EndedToastType(key), s.h.EndedText(l, key, "assistant-feishu_cards.already_handled"))
 	}
 	if !got.OK {
-		// Over for good (answered elsewhere, maybe while the assistant was away): this card is closed as such, its
-		// buttons gone. A same-ID replacement already in the ledger is not the occurrence pressed here.
 		ix := proto.Interaction{ID: id}
 		if expected != nil {
 			ix.CreatedAt = *expected
@@ -491,11 +489,11 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 		if had {
 			ix = card.Ix
 		}
-		ended := s.h.EndedText(l, got.Status, "assistant-channels.ended")
+		ended := s.h.EndedText(l, key, "assistant-channels.ended")
 		if had {
 			s.closeCardMessagesAsync(cardMessageIDs(card, a.Context.MessageID), ix, ended)
 		}
-		return &botcard.CardResponse{Toast: &botcard.Toast{Type: "info", Content: s.h.EndedText(l, got.Status, "assistant-feishu_cards.already_handled")},
+		return &botcard.CardResponse{Toast: &botcard.Toast{Type: botcard.EndedToastType(key), Content: s.h.EndedText(l, key, "assistant-feishu_cards.already_handled")},
 			Card: s.answeredCard(ctx, ix, ended).Raw()}
 	}
 	ix := got.Interaction
@@ -505,8 +503,8 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 		return toast("info", i18n.T(l, "assistant-feishu_cards.already_handled"))
 	}
 	type outcome struct {
-		ok  bool
-		err error
+		receipt assistantwire.InteractionResolveReceipt
+		err     error
 	}
 	if a.Str("clarify") == "1" {
 		question := a.Form("question")
@@ -533,14 +531,14 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 			rctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			ok, err := s.h.ClarifyInteractionAt(rctx, id, question, clientMsgID, action, a.Context.ChatID, a.Context.MessageID, expected)
-			done <- outcome{ok, err}
+			done <- outcome{assistantwire.InteractionResolveReceipt{OK: ok}, err}
 		}()
 		select {
 		case o := <-done:
 			if o.err != nil {
 				return toast("error", clip(oneLine(o.err.Error()), 120))
 			}
-			if !o.ok {
+			if !o.receipt.OK {
 				return toast("info", i18n.T(l, "assistant-feishu_cards.already_handled"))
 			}
 			return toast("success", i18n.T(l, "assistant-feishu_cards.question_sent_pending"))
@@ -555,7 +553,7 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 				defer cancel()
 				if o.err != nil {
 					s.botNote(nctx, msg, i18n.T(l, "assistant-feishu_cards.press_not_sent", i18n.Args{"error": clip(oneLine(o.err.Error()), 200)}))
-				} else if o.ok {
+				} else if o.receipt.OK {
 					s.botNote(nctx, msg, i18n.T(l, "assistant-feishu_cards.question_sent_pending"))
 				}
 			}()
@@ -715,7 +713,7 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 		rctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		receipt, err := s.h.ResolveInteractionAt(rctx, id, r, action, expected)
-		done <- outcome{receipt.OK, err}
+		done <- outcome{receipt, err}
 	}()
 	select {
 	case o := <-done:
@@ -723,19 +721,17 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 		case o.err != nil:
 			restore(ctx)
 			return toast("error", localizeCardResolveError(l, o.err, 120))
-		case !o.ok:
-			// Not taken: answered elsewhere while this press was out, as a late press can be. The card left the records
-			// above, so its interaction.ended finds nothing to close (#12499): put it back while it still waits, else
-			// close it here as handled, its buttons gone.
-			lost := i18n.T(l, "assistant-feishu_cards.already_handled")
+		case !o.receipt.OK:
+			key := o.receipt.EndedKey()
+			lost := s.h.EndedText(l, key, "assistant-feishu_cards.already_handled")
 			if restore(ctx) {
-				return toast("info", lost)
+				return toast(botcard.EndedToastType(key), lost)
 			}
-			handled := i18n.T(l, "assistant-feishu_cards.handled")
+			handled := s.h.EndedText(l, key, "assistant-feishu_cards.handled")
 			if had {
 				s.closeCardMessagesAsync(cardMessageIDs(card, a.Context.MessageID), ix, handled)
 			}
-			return &botcard.CardResponse{Toast: &botcard.Toast{Type: "info", Content: lost},
+			return &botcard.CardResponse{Toast: &botcard.Toast{Type: botcard.EndedToastType(key), Content: lost},
 				Card: s.answeredCard(ctx, ix, handled).Raw()}
 		}
 		if had {
@@ -751,7 +747,7 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 			if o.err != nil {
 				s.logf("bots: answer %s: %v", id, o.err)
 			}
-			if o.err == nil && o.ok {
+			if o.err == nil && o.receipt.OK {
 				cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				if msg != "" {
@@ -764,13 +760,9 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 				}
 				return
 			}
-			// Not answered: the card waits again (botRestoreCard leaves out one that ended meanwhile), and the chat is
-			// told what became of the press — its toast said "Working on it…" long ago, and nothing else would say
-			// that the press failed or lost to another surface (#4123).
 			rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			back := restore(rctx)
 			cancel()
-			// The restore may have used up rctx: the note gets a budget of its own.
 			nctx, ncancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer ncancel()
 			switch {
@@ -779,9 +771,7 @@ func (s core) answerFromCard(ctx context.Context, a *botcard.CardAction, action 
 					s.botNote(nctx, msg, i18n.T(l, "assistant-feishu_cards.press_not_sent", i18n.Args{"error": localizeCardResolveError(l, o.err, 200)}))
 				}
 			case !back:
-				// Answered elsewhere while this press was out, and its own ended update found no card to close it:
-				// close it here as handled, as the typed answer does.
-				handled := i18n.T(l, "assistant-feishu_cards.handled")
+				handled := s.h.EndedText(l, o.receipt.EndedKey(), "assistant-feishu_cards.handled")
 				if msg != "" {
 					s.botCardDone(nctx, msg, ix, handled)
 				}
@@ -857,7 +847,7 @@ func (s core) submitQueueableQuestion(ctx context.Context, ix proto.Interaction,
 	case err != nil:
 		return toast("error", localizeCardResolveError(l, err, 120))
 	case !receipt.OK:
-		return toast("info", s.h.EndedText(l, string(receipt.Status), "assistant-feishu_cards.already_handled"))
+		return toast(botcard.EndedToastType(receipt.EndedKey()), s.h.EndedText(l, receipt.EndedKey(), "assistant-feishu_cards.already_handled"))
 	case receipt.Status == assistantwire.InteractionResolveStatusQueued:
 		return toast("info", i18n.T(l, "assistant-codex_delivery.awaiting_receipt"))
 	default:
@@ -993,7 +983,7 @@ func localizeCardResolveError(l i18n.Lang, err error, maxRunes int) string {
 // old behavior; newly written ledger entries always carry the timestamp.
 func differentBotCardOccurrence(a, b proto.Interaction) bool {
 	return !a.CreatedAt.IsZero() && !b.CreatedAt.IsZero() &&
-		(!a.CreatedAt.Equal(b.CreatedAt) || a.MachineID != b.MachineID || a.SessionID != b.SessionID)
+		(!a.CreatedAt.Equal(b.CreatedAt) || a.MachineID != "" && b.MachineID != "" && a.MachineID != b.MachineID || a.SessionID != "" && b.SessionID != "" && a.SessionID != b.SessionID)
 }
 
 // takeBotCardOccurrence removes id's ledger entry only if it still represents

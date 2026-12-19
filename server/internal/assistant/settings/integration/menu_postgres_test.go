@@ -183,7 +183,11 @@ func TestMenuCrossEntryPostgres(t *testing.T) {
 					input = menuBatch
 				}
 				card, done := pendingMenu(t, ctx, s, h, input)
-				answerCard(t, ctx, s, card.ID, true)
+				if batch {
+					answerCard(t, ctx, s, card.ID, true)
+				} else {
+					answerCardExpectEnded(t, ctx, s, card.ID, true)
+				}
 				result = <-done
 			}
 			text := labResultText(result)
@@ -251,13 +255,14 @@ func TestMenuCompetingApprovalsPostgres(t *testing.T) {
 		_, err := single.Action(ctx, assistant.Action{Op: "answer", InteractionID: one.ID, Answer: json.RawMessage(`{"allow":true}`)})
 		answered <- err
 	}()
-	answerCard(t, ctx, batch, two.ID, true)
-	if err := <-answered; err != nil {
-		t.Fatal(err)
-	}
+	batchErr := tryAnswerCard(ctx, batch, two.ID, true)
+	singleErr := <-answered
 	x, y := labResultText(<-first), labResultText(<-second)
 	singleWon := strings.Contains(x, "Saved "+menuKey) && strings.Contains(y, "applied 1 of 2")
 	batchWon := strings.Contains(x, "fresh approval") && strings.Contains(y, "Saved "+menuKey)
+	if batchErr != nil || (singleWon && singleErr != nil) || (batchWon && singleErr == nil) {
+		t.Fatalf("singleErr=%v batchErr=%v single=%s batch=%s", singleErr, batchErr, x, y)
+	}
 	if singleWon == batchWon || a.events.Load()+b.events.Load() != 1 || a.snapshots.Load()+b.snapshots.Load() != 0 {
 		t.Fatalf("single=%s batch=%s events=%d/%d snapshots=%d/%d", x, y, a.events.Load(), b.events.Load(), a.snapshots.Load(), b.snapshots.Load())
 	}

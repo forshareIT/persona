@@ -31,6 +31,11 @@ const diffExportMarker = "UI_PLACEMENTS_DIFF_JSON "
 // diffExportDefaultSeed anchors the deterministic corpus to the tracking issue.
 const diffExportDefaultSeed int64 = 35380
 
+// diffDefaultCaseCount is the valid-case count the Web differential test requests. It
+// also sizes the index space for a singular PERSONA_UIPLACEMENTS_DIFF_CASE selector when
+// PERSONA_UIPLACEMENTS_DIFF_CASES is absent, so index N matches the Web envelope position.
+const diffDefaultCaseCount = 150
+
 type diffEnvelope struct {
 	Version int        `json:"version"`
 	Seed    int64      `json:"seed"`
@@ -298,12 +303,81 @@ func diffLayoutNamesScope(layout assistantwire.UIPlacementLayout, scope string) 
 	return false
 }
 
+// diffCaseSpec is one position in the canonical ordered corpus the Web envelope indexes:
+// valid cases first (seed base+i, scopes cycle through diffScopes), then the six
+// unsupported-scope boundary cases. The batch export and the singular CASE selector both
+// build through diffCorpusSpecs so an index means exactly the same case in both modes.
+type diffCaseSpec struct {
+	seed     int64
+	scope    string
+	name     string
+	boundary bool
+}
+
+// diffCorpusSpecs builds the ordered spec list for a base seed and valid-case count.
+// Slice position is the corpus index the Web envelope and CASE=<index> selector use.
+func diffCorpusSpecs(base int64, count int) []diffCaseSpec {
+	specs := make([]diffCaseSpec, 0, count+len(diffBoundaryScopes))
+	for i := 0; i < count; i++ {
+		scope := diffScopes[i%len(diffScopes)]
+		specs = append(specs, diffCaseSpec{
+			seed:     base + int64(i),
+			scope:    scope,
+			name:     fmt.Sprintf("random/%s#%d", scope, i),
+			boundary: false,
+		})
+	}
+	for j, scope := range diffBoundaryScopes {
+		specs = append(specs, diffCaseSpec{
+			seed:     base + 900000 + int64(j),
+			scope:    scope,
+			name:     "boundary/" + scope,
+			boundary: true,
+		})
+	}
+	return specs
+}
+
+// diffSelectSpec resolves PERSONA_UIPLACEMENTS_DIFF_CASE: a corpus index (the Web envelope
+// position), a unique case name (e.g. "random/compact#1" or "boundary/unknown"), or a
+// bare boundary scope. A repeating valid scope is rejected because it names many cases.
+func diffSelectSpec(selector string, base int64, count int) (diffCaseSpec, error) {
+	specs := diffCorpusSpecs(base, count)
+	selector = strings.TrimSpace(selector)
+	if idx, err := strconv.Atoi(selector); err == nil {
+		if idx < 0 || idx >= len(specs) {
+			return diffCaseSpec{}, fmt.Errorf("index %d out of range 0..%d", idx, len(specs)-1)
+		}
+		return specs[idx], nil
+	}
+	for _, spec := range specs {
+		if spec.name == selector {
+			return spec, nil
+		}
+	}
+	for _, spec := range specs {
+		if spec.boundary && spec.scope == selector {
+			return spec, nil
+		}
+	}
+	scopeMatches := 0
+	for _, spec := range specs {
+		if spec.scope == selector {
+			scopeMatches++
+		}
+	}
+	if scopeMatches > 1 {
+		return diffCaseSpec{}, fmt.Errorf("scope %q matches %d cases; use the numeric index or a unique name such as random/<scope>#<i>", selector, scopeMatches)
+	}
+	return diffCaseSpec{}, fmt.Errorf("unknown case selector %q; use an index 0..%d, a unique name, or a boundary scope", selector, len(specs)-1)
+}
+
 // diffGenerateCase draws one deterministic case from a rapid seed and computes the
 // real Go projection oracle.
-func diffGenerateCase(t *testing.T, seed int64, scope string, boundary bool) diffCase {
+func diffGenerateCase(t *testing.T, seed int64, scope, name string, boundary bool) diffCase {
 	t.Helper()
 	input := rapid.Custom(func(rt *rapid.T) diffCase {
-		c := diffCase{Seed: seed, Scope: scope}
+		c := diffCase{Seed: seed, Scope: scope, Name: name}
 		c.Layout = diffBuildLayout(rt)
 		c.Recommendation = diffBuildRecommendation(rt, seed)
 		if !boundary && !diffLayoutNamesScope(c.Layout, scope) {
@@ -315,11 +389,6 @@ func diffGenerateCase(t *testing.T, seed int64, scope string, boundary bool) dif
 			c.Layout.Baseline = append(c.Layout.Baseline, diffBuildBucket(rt, diffRegions[len(diffRegions)-1], scope, false))
 		}
 		c.ScopeLayers = diffScopeLayers(scope)
-		if boundary {
-			c.Name = "boundary/" + scope
-		} else {
-			c.Name = "random"
-		}
 		return c
 	}).Example(int(seed))
 
@@ -367,9 +436,56 @@ func diffBaseSeed() int64 {
 	return diffExportDefaultSeed
 }
 
-// TestExportUIPlacementsDifferentialCases is the env-triggered batch exporter.
-// Without PERSONA_UIPLACEMENTS_DIFF_CASES it runs a tiny deterministic self-check.
+// diffCaseCountFromEnv reads the batch count for index sizing; a singular selector
+// without an explicit count uses the same 150-case corpus the Web test loads.
+func diffCaseCountFromEnv() int {
+	if raw := os.Getenv("PERSONA_UIPLACEMENTS_DIFF_CASES"); raw != "" {
+		if count, err := strconv.Atoi(raw); err == nil && count >= 1 {
+			return count
+		}
+	}
+	return diffDefaultCaseCount
+}
+
+// diffEmitEnvelope writes the envelope to PERSONA_UIPLACEMENTS_DIFF_OUT when set, otherwise
+// prints the prefixed stdout marker for manual runs with `go test -v`.
+func diffEmitEnvelope(t *testing.T, envelope diffEnvelope) {
+	t.Helper()
+	data, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatalf("marshal envelope: %v", err)
+	}
+	if out := os.Getenv("PERSONA_UIPLACEMENTS_DIFF_OUT"); out != "" {
+		if err := os.WriteFile(out, data, 0o644); err != nil {
+			t.Fatalf("write %s: %v", out, err)
+		}
+		// The file is the machine channel; keep the Go test's captured stdout small.
+		t.Logf("exported %d uiplacements differential case(s) (seed %d) to %s", envelope.Count, envelope.Seed, out)
+		return
+	}
+	// Prefixed stdout channel for manual runs with `go test -v` and no OUT file.
+	fmt.Printf("%s%s\n", diffExportMarker, string(data))
+	t.Logf("exported %d uiplacements differential case(s) (seed %d)", envelope.Count, envelope.Seed)
+}
+
+// TestExportUIPlacementsDifferentialCases is the env-triggered exporter.
+//
+// Modes:
+//   - PERSONA_UIPLACEMENTS_DIFF_CASE=<index|name>: export one precise case for replay;
+//   - PERSONA_UIPLACEMENTS_DIFF_CASES=<n>: export n valid cases plus the boundaries;
+//   - neither: a tiny deterministic self-check for ordinary `go test ./...`.
 func TestExportUIPlacementsDifferentialCases(t *testing.T) {
+	if selector := os.Getenv("PERSONA_UIPLACEMENTS_DIFF_CASE"); selector != "" {
+		base := diffBaseSeed()
+		spec, err := diffSelectSpec(selector, base, diffCaseCountFromEnv())
+		if err != nil {
+			t.Fatalf("PERSONA_UIPLACEMENTS_DIFF_CASE=%q: %v", selector, err)
+		}
+		c := diffGenerateCase(t, spec.seed, spec.scope, spec.name, spec.boundary)
+		diffEmitEnvelope(t, diffEnvelope{Version: 1, Seed: base, Count: 1, Cases: []diffCase{c}})
+		return
+	}
+
 	countRaw := os.Getenv("PERSONA_UIPLACEMENTS_DIFF_CASES")
 	if countRaw == "" {
 		// Fast self-check for ordinary `go test ./...`: a handful of fixed-seed cases
@@ -377,11 +493,12 @@ func TestExportUIPlacementsDifferentialCases(t *testing.T) {
 		for i := int64(0); i < 6; i++ {
 			seed := diffExportDefaultSeed + i
 			scope := diffScopes[i%int64(len(diffScopes))]
-			c := diffGenerateCase(t, seed, scope, false)
+			c := diffGenerateCase(t, seed, scope, "selfcheck/"+scope, false)
 			if c.Projection == nil {
 				t.Fatalf("self-check seed %d: nil projection", seed)
 			}
-			boundary := diffGenerateCase(t, seed+100000, diffBoundaryScopes[i%int64(len(diffBoundaryScopes))], true)
+			boundary := diffGenerateCase(t, seed+100000, diffBoundaryScopes[i%int64(len(diffBoundaryScopes))],
+				"boundary/"+diffBoundaryScopes[i%int64(len(diffBoundaryScopes))], true)
 			if boundary.GoError == "" {
 				t.Fatalf("self-check boundary seed %d: expected error", seed)
 			}
@@ -394,33 +511,13 @@ func TestExportUIPlacementsDifferentialCases(t *testing.T) {
 		t.Fatalf("PERSONA_UIPLACEMENTS_DIFF_CASES must be a positive integer, got %q", countRaw)
 	}
 	base := diffBaseSeed()
-	envelope := diffEnvelope{Version: 1, Seed: base, Cases: make([]diffCase, 0, count+len(diffBoundaryScopes))}
-	for i := 0; i < count; i++ {
-		seed := base + int64(i)
-		// Cycle scopes deterministically so every inheritance chain is well covered,
-		// while rapid still randomizes all bucket content from the seed.
-		scope := diffScopes[i%len(diffScopes)]
-		envelope.Cases = append(envelope.Cases, diffGenerateCase(t, seed, scope, false))
-	}
-	for j, scope := range diffBoundaryScopes {
-		seed := base + 900000 + int64(j)
-		envelope.Cases = append(envelope.Cases, diffGenerateCase(t, seed, scope, true))
+	specs := diffCorpusSpecs(base, count)
+	envelope := diffEnvelope{Version: 1, Seed: base, Cases: make([]diffCase, 0, len(specs))}
+	for _, spec := range specs {
+		// Index i valid cases cycle scopes deterministically so every inheritance chain
+		// is well covered, while rapid still randomizes all bucket content from the seed.
+		envelope.Cases = append(envelope.Cases, diffGenerateCase(t, spec.seed, spec.scope, spec.name, spec.boundary))
 	}
 	envelope.Count = len(envelope.Cases)
-
-	data, err := json.Marshal(envelope)
-	if err != nil {
-		t.Fatalf("marshal envelope: %v", err)
-	}
-	if out := os.Getenv("PERSONA_UIPLACEMENTS_DIFF_OUT"); out != "" {
-		if err := os.WriteFile(out, data, 0o644); err != nil {
-			t.Fatalf("write %s: %v", out, err)
-		}
-		// The file is the machine channel; keep the Go test's captured stdout small.
-		t.Logf("exported %d uiplacements differential cases (seed %d) to %s", envelope.Count, base, out)
-		return
-	}
-	// Prefixed stdout channel for manual runs with `go test -v` and no OUT file.
-	fmt.Printf("%s%s\n", diffExportMarker, string(data))
-	t.Logf("exported %d uiplacements differential cases (seed %d)", envelope.Count, base)
+	diffEmitEnvelope(t, envelope)
 }

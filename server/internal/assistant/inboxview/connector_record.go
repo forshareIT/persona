@@ -18,7 +18,7 @@ func ConnectorRecord(t connector.InboxThing, previous *assistantwire.InboxConnec
 		release = previous.ReleaseEntity // a stable source thread cannot be reassigned to another release
 	}
 	record := &assistantwire.InboxConnector{ReleaseEntity: release, Thread: t.Thread, Label: t.Label, URL: t.URL, ThreadState: t.ThreadState, HeadOID: t.HeadOID, OpenURL: t.OpenURL, ReplyTo: t.ReplyTo, CanReply: t.CanReply,
-		PreviewMedia: t.PreviewMedia, Avatar: ThingAvatar(t), RuleTier: string(rule), OwnerAssigned: t.OwnerAssigned, Oncall: t.Oncall, OncallCandidate: t.OncallCandidate, Tags: t.Tags, OwnerPromise: t.OwnerPromise}
+		PreviewMedia: t.PreviewMedia, Avatar: ThingAvatar(t), RuleTier: string(rule), OwnerAssigned: t.OwnerAssigned, ContentCoverage: t.ContentCoverage, ContentCoverageReason: t.ContentCoverageReason, Oncall: t.Oncall, OncallCandidate: t.OncallCandidate, Tags: t.Tags, OwnerPromise: t.OwnerPromise}
 	if ch, ok := t.Channel.Usable(); ok {
 		record.Channel = &ch
 	}

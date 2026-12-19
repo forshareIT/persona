@@ -87,18 +87,3 @@ func ParkAnswer(sourceID string, targetID, targetTitle string) string {
 		"supervision message to confirm the remaining work is done or hand out the gap. If %s is no longer carrying it, "+
 		"review again with rework/accepted or change the cover.", sourceID, targetID, targetTitle, targetID, targetID)
 }
-
-// HealthRevision is the delivery-time health payload decision derived from the persisted signal
-// and the live target baseline. It returns reason/hours and whether the health entry is still valid.
-func HealthRevision(reason string, hours int, idleSince, now time.Time, targetTerminal bool) (string, int, bool) {
-	if targetTerminal {
-		return "", 0, false
-	}
-	if reason == "" {
-		reason = ReasonNoProgress
-	}
-	if hours <= 0 {
-		hours = AgeHours(idleSince, now)
-	}
-	return reason, hours, true
-}

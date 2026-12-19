@@ -28,5 +28,9 @@
   "mode_bypass": "Allow everything",
   "mode_plan": "Keep planning",
   "by_assistant": "Answered by the assistant: {answer}",
-  "by_assistant_because": "Answered by the assistant: {answer}, because {reason}"
+  "by_assistant_because": "Answered by the assistant: {answer}, because {reason}",
+  "ended_stale": "Not applied (request is no longer current)",
+  "ended_not_applied": "Not applied",
+  "ended_caller_gone": "Not applied (caller stopped waiting)",
+  "ended_failed": "Execution failed"
 }

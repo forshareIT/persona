@@ -2,6 +2,8 @@ package fleetview
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -45,16 +47,66 @@ func InteractionText(ix proto.Interaction) string {
 	return strings.Join(out, "\n")
 }
 
-// EndedText says in l why a card is no longer pending, from interactions.get's status: it expired, or it was
-// withdrawn (cancelled); otherwise (answered, dismissed, unknown) it is the text of fallback, a key.
+// EndedText says in l why a card is no longer pending, from interactions.get's status or non-applied reason.
 func EndedText(l i18n.Lang, status, fallback string) string {
 	switch status {
 	case "expired":
 		return i18n.T(l, "assistant-feishu_cards.card_expired")
 	case "cancelled":
 		return i18n.T(l, "assistant-feishu_cards.card_withdrawn")
+	case "stale":
+		return i18n.T(l, "assistant-answered.ended_stale")
+	case "not_applied":
+		return i18n.T(l, "assistant-answered.ended_not_applied")
+	case "caller_gone":
+		return i18n.T(l, "assistant-answered.ended_caller_gone")
+	case "failed":
+		return i18n.T(l, "assistant-answered.ended_failed")
 	}
 	return i18n.T(l, fallback)
+}
+
+// EndedReasonMeta maps a stored terminal outcome (status + synthetic dismiss resolution)
+// to its structured HTTP 410 code, channel resolve reason, and localized i18n message key.
+func EndedReasonMeta(status string, kept *proto.Resolution) (code, reason, msgKey string) {
+	if status != "cancelled" || kept == nil || !kept.Dismiss || kept.AnsweredBy != "" {
+		return "", "", ""
+	}
+	switch kept.Reason {
+	case "stale":
+		return "approval_stale", "stale", "assistant-answered.ended_stale"
+	case "not_applied":
+		return "approval_not_applied", "not_applied", "assistant-answered.ended_not_applied"
+	case "caller_gone":
+		return "approval_cancelled", "caller_gone", "assistant-answered.ended_caller_gone"
+	}
+	return "", "", ""
+}
+
+// EndedError returns a localized user-facing i18n message carried by err when present,
+// otherwise falling back to fallbackKey so HTTP 410 responses never leak raw internal errors.
+func EndedError(err error, fallbackKey string) error {
+	var m *i18n.Message
+	if errors.As(err, &m) {
+		return m
+	}
+	return i18n.Err(fallbackKey)
+}
+
+// EndedErrorText formats a terminal not-pending error message in default text.
+func EndedErrorText(msg error, id string, base error) string {
+	if msg != nil {
+		return msg.Error()
+	}
+	return fmt.Sprintf("interaction %s is %v", id, base)
+}
+
+// EndedLocalized formats a terminal not-pending error message in language l.
+func EndedLocalized(l i18n.Lang, msg error, id string, base error) string {
+	if msg != nil {
+		return i18n.Localize(msg, l)
+	}
+	return fmt.Sprintf("interaction %s is %v", id, base)
 }
 
 // ResolutionText says in l how an interaction was answered, for its closed card. An answer someone other than the user
@@ -84,6 +136,12 @@ func AnswerText(l i18n.Lang, ix proto.Interaction, r proto.Resolution) string {
 		return i18n.T(l, "assistant-feishu_cards.replied_in_chat")
 	case r.Dismiss && r.Reason == proto.DismissedExpired && r.AnsweredBy == "":
 		return i18n.T(l, "assistant-feishu_cards.moved_to_todos")
+	case r.Dismiss && r.Reason == "stale" && r.AnsweredBy == "":
+		return i18n.T(l, "assistant-answered.ended_stale")
+	case r.Dismiss && r.Reason == "not_applied" && r.AnsweredBy == "":
+		return i18n.T(l, "assistant-answered.ended_not_applied")
+	case r.Dismiss && r.Reason == "caller_gone" && r.AnsweredBy == "":
+		return i18n.T(l, "assistant-answered.ended_caller_gone")
 	case r.Dismiss:
 		return i18n.T(l, "assistant-feishu_cards.dismissed")
 	case r.Approve != nil && *r.Approve:

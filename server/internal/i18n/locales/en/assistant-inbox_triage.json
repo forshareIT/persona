@@ -4,5 +4,6 @@
   "unconfigured": "No triage model is set up",
   "slow": "The model is too slow",
   "failed": "The model failed",
-  "draft_withheld": "No draft: it kept repeating private notes word for word. Write this reply yourself"
+  "draft_withheld": "No draft: it kept repeating private notes word for word. Write this reply yourself",
+  "draft_ungrounded": "No draft: the message content is incomplete and the generated reply referenced unverified identifiers. Open the original message to reply."
 }

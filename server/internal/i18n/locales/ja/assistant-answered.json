@@ -28,5 +28,9 @@
   "mode_bypass": "すべて許可",
   "mode_plan": "プランを続ける",
   "by_assistant": "アシスタントが代理回答：{answer}",
-  "by_assistant_because": "アシスタントが代理回答：{answer}（理由：{reason}）"
+  "by_assistant_because": "アシスタントが代理回答：{answer}（理由：{reason}）",
+  "ended_stale": "未実行（承認は失効しています）",
+  "ended_not_applied": "未実行",
+  "ended_caller_gone": "未実行（呼び出し元の待機が終了しました）",
+  "ended_failed": "実行に失敗しました"
 }

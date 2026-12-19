@@ -10,6 +10,7 @@ import {
   type UIPlacementVisibility,
 } from "../../../lib/ui-placements-wire";
 import { toast } from "../../../ui/atoms";
+import { DEFAULT_SIDEBAR_CONVERSATION_INDENT } from "../../sidebar-placements";
 import { COMPOSER_ACTIONS_REGION } from "../../chat/composer-actions-placements";
 import { COMPOSER_SAVED_PROMPTS_REGION } from "../../chat/composer-saved-prompt-placements";
 import { OVERVIEW_SECTION_BY_PLACEMENT_ID, type WorkbenchRegionDef } from "../interface-layout-catalog";
@@ -80,8 +81,8 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
         resolved.indentChoices &&
         (resolved.indentOverridden ||
           (resolved.indent &&
-            (resolved.indent.heading_units !== resolved.indentChoices.default_heading_units ||
-              resolved.indent.row_units !== resolved.indentChoices.default_row_units ||
+            (resolved.indent.heading_units !== DEFAULT_SIDEBAR_CONVERSATION_INDENT.heading_units ||
+              resolved.indent.row_units !== DEFAULT_SIDEBAR_CONVERSATION_INDENT.row_units ||
               resolved.indent.anchor !== resolved.indentChoices.default_anchor))),
     );
   const canResetEntry = (region: WorkbenchRegionDef, entry: ResolvedWorkbenchItem) =>

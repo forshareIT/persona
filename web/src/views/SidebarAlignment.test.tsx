@@ -201,7 +201,7 @@ describe("sidebar alignment (#14892)", () => {
     expect(classes(directionFooter)).not.toContain("px-2");
   });
 
-  it("gives conversation timestamps beside origin marks a right-aligned flex-basis slot while staying shrinkable", () => {
+  it("places origin marks directly beside the conversation title and keeps timestamps free of fixed flex-basis gaps", () => {
     const noop = () => {};
     const now = new Date().toISOString();
     const forkChat = session("c-fork", { assistant: true, title: "sec Agent", origin: "fork", updated_at: now });
@@ -213,11 +213,15 @@ describe("sidebar alignment (#14892)", () => {
       </>,
     ));
 
+    const forkLink = host.querySelector<HTMLAnchorElement>('a[href="/persona/c-fork"]')!;
+    const origin = forkLink.querySelector<HTMLElement>("[data-origin-mark]")!;
+    expect(origin).not.toBeNull();
+    expect(origin.parentElement?.textContent).toContain("sec Agent");
     const times = [...host.querySelectorAll<HTMLElement>("time")];
     expect(times.length).toBe(2);
-    expect(classes(times[0])).toEqual(expect.arrayContaining(["min-w-0", "shrink-[20]", "text-right"]));
-    expect(times[0].className).toMatch(/basis-\[(?:3\.5|5\.25)rem\]/);
-    expect(classes(times[1])).toEqual(expect.arrayContaining(["min-w-0", "shrink-[20]"]));
-    expect(times[1].className).not.toMatch(/basis-\[/);
+    for (const timeEl of times) {
+      expect(classes(timeEl)).toEqual(expect.arrayContaining(["min-w-6", "shrink-[20]", "truncate"]));
+      expect(timeEl.className).not.toMatch(/basis-\[/);
+    }
   });
 });

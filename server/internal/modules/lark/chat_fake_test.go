@@ -44,6 +44,7 @@ type chatData struct {
 	resolve        func(t assistantwire.ChatTarget) (assistantwire.ChatResolved, error)
 	answer         func(id string, r proto.Resolution) (bool, error)
 	answerStatus   assistantwire.InteractionResolveStatus
+	answerReason   assistantwire.InteractionResolveReason
 	view           func(ix proto.Interaction) assistantwire.AskView
 	route          func(ix proto.Interaction) assistantwire.AskRoute
 	sensitive      func(ix proto.Interaction) bool
@@ -375,6 +376,14 @@ func (s *Service) EndedText(l i18n.Lang, status, fallback string) string {
 		return i18n.T(l, "assistant-feishu_cards.card_expired")
 	case "cancelled":
 		return i18n.T(l, "assistant-feishu_cards.card_withdrawn")
+	case "stale":
+		return i18n.T(l, "assistant-answered.ended_stale")
+	case "not_applied":
+		return i18n.T(l, "assistant-answered.ended_not_applied")
+	case "caller_gone":
+		return i18n.T(l, "assistant-answered.ended_caller_gone")
+	case "failed":
+		return i18n.T(l, "assistant-answered.ended_failed")
 	}
 	return i18n.T(l, fallback)
 }
@@ -453,13 +462,14 @@ func (s *Service) ResolveInteractionAt(_ context.Context, id string, r proto.Res
 	d.resolved = append(d.resolved, resolvedAnswer{id: id, r: r, action: action, expected: expected})
 	answer := d.answer
 	status := d.answerStatus
+	reason := d.answerReason
 	s.tmu.Unlock()
 	ok := true
 	var err error
 	if answer != nil {
 		ok, err = answer(id, r)
 	}
-	return assistantwire.InteractionResolveReceipt{OK: ok, Status: status}, err
+	return assistantwire.InteractionResolveReceipt{OK: ok, Status: status, Reason: reason}, err
 }
 
 func (s *Service) ValidateClarifyQuestion(string) error { return nil }

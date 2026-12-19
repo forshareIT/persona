@@ -75,6 +75,12 @@ describe("answerCard", () => {
     const r = await answerCard(ix, allowBody());
     expect(r.ok).toBe(false);
     expect(ended).toEqual([["p1", undefined, ix.created_at]]);
+
+    ended.length = 0;
+    apiOp.mockRejectedValue(new ApiError(410, "stale", { status: "cancelled", code: "approval_stale" }));
+    const stale = await answerCard(ix, allowBody());
+    expect(stale).toEqual({ ok: false, error: "该审批已失效，未执行任何操作" });
+    expect(ended).toEqual([["p1", undefined, ix.created_at]]);
   });
 
   it("409 answer_queued: the hub took the answer, so the card shows queued, not a failed send (#25302)", async () => {
