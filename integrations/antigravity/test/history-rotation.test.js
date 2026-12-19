@@ -381,86 +381,217 @@ test('multi-round turn with text+tool, thinking+text+parallel out-of-order tools
   assert.deepEqual(f.rotations().slice(f.seedRotations), [])
 })
 
-test('interleaved post-tool text and early parallel tool completion stay in one PLANNER_RESPONSE step with zero rotations', async (t) => {
-  // 1. Response text arriving after the first tool_call stays attached to the same PLANNER_RESPONSE (no tool_use/text divergence).
-  const f1 = await liveToolTurn(t, [
-    { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Plan interleaved check' } },
-    { sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } },
-    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Checking a and b.' } },
-    { sessionUpdate: 'tool_call', toolCallId: 'tc2', title: 'view_file', rawInput: { AbsolutePath: '/tmp/b' } },
-    { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', rawOutput: 'contents of a' },
-    { sessionUpdate: 'tool_call_update', toolCallId: 'tc2', status: 'completed', rawOutput: 'contents of b' },
-  ])
-  const uses1 = f1.live.items.filter((item) => item.kind === 'tool_use')
-  const text1 = f1.live.items.find((item) => item.text === 'Checking a and b.')
-  const thought1 = f1.live.items.find((item) => item.kind === 'thinking')
-  assert.ok(thought1 && text1 && uses1.length === 2)
-  assert.equal(thought1.seq, text1.seq)
-  assert.equal(uses1[0].seq, text1.seq)
-  assert.equal(uses1[1].seq, text1.seq)
-  writeTranscript(f1.directory, [
-    ...seedSteps,
-    userStep(f1.first - 1, 'Check the files', f1.at(f1.first)),
-    toolStep(f1.first, f1.at(f1.first + 1), [viewFile('/tmp/a'), viewFile('/tmp/b')], {
-      thinking: 'Plan interleaved check',
-      content: 'Checking a and b.',
-    }),
-    resultStep(f1.first + 1, 'contents of a', f1.at(f1.first + 2)),
-    resultStep(f1.first + 2, 'contents of b', f1.at(f1.first + 3)),
-    replyStep(f1.first + 3, 'Files checked', f1.at(f1.first + 4)),
-  ])
-  const final1 = f1.live.items.find((item) => item.text === 'Files checked')
-  await until('post-tool-text response handed off cleanly', () => f1.node.all('session.items').slice(f1.batchCount)
-    .find((batch) => batch.history === f1.live.history && batch.update === true && batch.items?.some((item) => item.id === final1.id)))
-  assert.deepEqual(f1.rotations().slice(f1.seedRotations), [])
+function assertStableIncrementalIds(batches, history) {
+  const byId = new Map()
+  for (const batch of batches) {
+    if (batch.history !== history || !Array.isArray(batch.items)) continue
+    for (const item of batch.items) {
+      const prev = byId.get(item.id)
+      if (prev) {
+        assert.equal(item.kind, prev.kind, `item ${item.id} mutated kind from ${prev.kind} to ${item.kind}`)
+      }
+      byId.set(item.id, item)
+    }
+  }
+  return byId
+}
 
-  // 2. A parallel tool completing while a sibling is still running before another parallel tool_call arrives keeps one PLANNER_RESPONSE step,
-  //    while a subsequent tool round after all prior tools finished (with no thinking or text) starts a fresh PLANNER_RESPONSE step.
-  const f2 = await liveToolTurn(t, [
-    { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Read interleaved parallel calls' } },
-    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Inspecting all three.' } },
-    { sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } },
-    { sessionUpdate: 'tool_call', toolCallId: 'tc2', title: 'view_file', rawInput: { AbsolutePath: '/tmp/b' } },
-    { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', rawOutput: 'contents of a' },
-    { sessionUpdate: 'tool_call', toolCallId: 'tc3', title: 'view_file', rawInput: { AbsolutePath: '/tmp/c' } },
-    { sessionUpdate: 'tool_call_update', toolCallId: 'tc3', status: 'completed', rawOutput: 'contents of c' },
-    { sessionUpdate: 'tool_call_update', toolCallId: 'tc2', status: 'completed', rawOutput: 'contents of b' },
-    // Next round starts directly with a tool call (no thinking, no narration) after all parallel calls on round 1 finished.
-    { sessionUpdate: 'tool_call', toolCallId: 'tc4', title: 'view_file', rawInput: { AbsolutePath: '/tmp/d' } },
-    { sessionUpdate: 'tool_call_update', toolCallId: 'tc4', status: 'completed', rawOutput: 'contents of d' },
-  ])
-  const uses2 = f2.live.items.filter((item) => item.kind === 'tool_use')
-  const results2 = f2.live.items.filter((item) => item.kind === 'tool_result')
-  assert.equal(uses2.length, 4)
-  assert.equal(uses2[0].seq, uses2[1].seq)
-  assert.equal(uses2[1].seq, uses2[2].seq)
-  assert.notEqual(uses2[3].seq, uses2[0].seq)
-  assert.deepEqual(results2.map((item) => [item.seq, item.text]), [
-    [f2.first + 2, 'contents of a'],
-    [f2.first + 3, 'contents of b'],
-    [f2.first + 4, 'contents of c'],
-    [f2.first + 6, 'contents of d'],
-  ])
-  writeTranscript(f2.directory, [
-    ...seedSteps,
-    userStep(f2.first - 1, 'Check the files', f2.at(f2.first)),
-    toolStep(f2.first, f2.at(f2.first + 1), [viewFile('/tmp/a'), viewFile('/tmp/b'), viewFile('/tmp/c')], {
-      thinking: 'Read interleaved parallel calls',
-      content: 'Inspecting all three.',
-    }),
-    resultStep(f2.first + 1, 'contents of a', f2.at(f2.first + 2)),
-    resultStep(f2.first + 2, 'contents of b', f2.at(f2.first + 3)),
-    resultStep(f2.first + 3, 'contents of c', f2.at(f2.first + 4)),
-    toolStep(f2.first + 4, f2.at(f2.first + 5), [viewFile('/tmp/d')]),
-    resultStep(f2.first + 5, 'contents of d', f2.at(f2.first + 6)),
-    replyStep(f2.first + 6, 'Files checked', f2.at(f2.first + 7)),
-  ])
-  const final2 = f2.live.items.find((item) => item.text === 'Files checked')
-  await until('early-completing parallel calls handed off cleanly', () => f2.node.all('session.items').slice(f2.batchCount)
-    .find((batch) => batch.history === f2.live.history && batch.update === true && batch.items?.some((item) => item.id === final2.id)))
-  assert.deepEqual(f2.rotations().slice(f2.seedRotations), [])
+test('interleaved post-tool text, cross-tool text chunks, and early parallel completion keep stable IDs and zero rotations', async (t) => {
+  // 1. Text chunks split across tool_call notifications ("Reading " -> tc1 -> "the file." -> tc2) concatenate on one
+  //    PLANNER_RESPONSE step and keep #0 (text), #1 (tc1), #2 (tc2) IDs/kinds stable on every incremental push.
+  {
+    const f = await fixture(t)
+    writeTranscript(f.directory, seedSteps)
+    await f.node.peer.call('session.items', { session_id: SESSION })
+    const seedRotations = f.rotations().length
+    const startBatch = f.node.all('session.items').length
+    await f.node.peer.call('session.send', { session_id: SESSION, text: 'Read files', client_msg_id: 'msg-split-text' })
+    await until('prompt started', () => f.calls().some((c) => c.method === 'session/prompt'))
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reading ' } })
+    await until('first text delta', () => f.node.last('session.delta')?.text === 'Reading ')
+    f.update({ sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } })
+    const p1 = await until('tc1 pushed', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.items.some((i) => i.kind === 'tool_use') ? page : null
+    })
+    const tc1Id = p1.items.find((i) => i.kind === 'tool_use').id
+    const textId = p1.items.find((i) => i.text === 'Reading').id
+    assert.match(textId, /#0$/)
+    assert.match(tc1Id, /#1$/)
 
-  // 3. Single tool call where text arrives while the tool is still running attaches text before the tool result.
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'the file.' } })
+    await until('second text delta', () => f.node.last('session.delta')?.text === 'the file.')
+    f.update({ sessionUpdate: 'tool_call', toolCallId: 'tc2', title: 'view_file', rawInput: { AbsolutePath: '/tmp/b' } })
+    const p2 = await until('tc2 and concatenated text pushed', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.items.filter((i) => i.kind === 'tool_use').length === 2 ? page : null
+    })
+    assert.equal(p2.items.find((i) => i.id === textId)?.text, 'Reading the file.')
+    assert.equal(p2.items.find((i) => i.id === tc1Id)?.kind, 'tool_use')
+    assert.equal(p2.items.filter((i) => i.kind === 'tool_use').every((i) => i.seq === p2.items.find((x) => x.id === textId).seq), true)
+
+    f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', rawOutput: 'contents of a' })
+    f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc2', status: 'completed', rawOutput: 'contents of b' })
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Files checked' } })
+    f.update({ end: true })
+    const live = await until('split-text turn visible', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.items.some((i) => i.text === 'Files checked') ? page : null
+    })
+    const at = (seq) => wholeSecondLater(live.items.find((i) => i.seq === seq).ts)
+    const first = live.items.find((i) => i.text === 'Read files').seq
+    const batchCount = f.node.all('session.items').length
+    writeTranscript(f.directory, [
+      ...seedSteps,
+      userStep(first - 1, 'Read files', at(first)),
+      toolStep(first, at(first + 1), [viewFile('/tmp/a'), viewFile('/tmp/b')], { content: 'Reading the file.' }),
+      resultStep(first + 1, 'contents of a', at(first + 2)),
+      resultStep(first + 2, 'contents of b', at(first + 3)),
+      replyStep(first + 3, 'Files checked', at(first + 4)),
+    ])
+    const finalItem = live.items.find((i) => i.text === 'Files checked')
+    await until('split-text turn handed off cleanly', () => f.node.all('session.items').slice(batchCount)
+      .find((batch) => batch.history === live.history && batch.update === true && batch.items?.some((i) => i.id === finalItem.id)))
+    assertStableIncrementalIds(f.node.all('session.items').slice(startBatch), live.history)
+    assert.deepEqual(f.rotations().slice(seedRotations), [])
+  }
+
+  // 2. Text arriving AFTER tool_call was already pushed (without prior text) fills reserved #0 while tc1 keeps its
+  //    #1 ID untouched (no in-place #0 tool_use -> text overwrite in Web/iOS mergeItems), and hands off with 0 rotations.
+  {
+    const f = await fixture(t)
+    writeTranscript(f.directory, seedSteps)
+    await f.node.peer.call('session.items', { session_id: SESSION })
+    const seedRotations = f.rotations().length
+    const startBatch = f.node.all('session.items').length
+    await f.node.peer.call('session.send', { session_id: SESSION, text: 'Post-tool text', client_msg_id: 'msg-post-text' })
+    await until('prompt started', () => f.calls().some((c) => c.method === 'session/prompt'))
+    f.update({ sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } })
+    const p1 = await until('tc1 pushed before any text', () => {
+      const batch = f.node.all('session.items').slice(startBatch).find((b) => b.items?.some((i) => i.kind === 'tool_use'))
+      return batch || null
+    })
+    const tc1Item = p1.items.find((i) => i.kind === 'tool_use')
+    assert.match(tc1Item.id, /#1$/, 'tool_use reserves #0 for optional content so late text cannot overwrite it')
+
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Checking a and b.' } })
+    await until('post-tool text streaming', () => f.node.last('session.delta')?.text === 'Checking a and b.')
+    f.update({ sessionUpdate: 'tool_call', toolCallId: 'tc2', title: 'view_file', rawInput: { AbsolutePath: '/tmp/b' } })
+    const p2 = await until('post-tool text + tc2 pushed', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.items.filter((i) => i.kind === 'tool_use').length === 2 ? page : null
+    })
+    const lateText = p2.items.find((i) => i.text === 'Checking a and b.')
+    const tc1After = p2.items.find((i) => i.id === tc1Item.id)
+    assert.ok(lateText && tc1After)
+    assert.match(lateText.id, /#0$/)
+    assert.equal(tc1After.kind, 'tool_use', 'tc1 keeps its exact ID and tool_use kind after late text')
+    assert.equal(lateText.seq, tc1After.seq)
+
+    f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', rawOutput: 'contents of a' })
+    f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc2', status: 'completed', rawOutput: 'contents of b' })
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Files checked' } })
+    f.update({ end: true })
+    const live = await until('post-tool text turn settled live', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.items.some((i) => i.text === 'Files checked') ? page : null
+    })
+    const at = (seq) => wholeSecondLater(live.items.find((i) => i.seq === seq).ts)
+    const first = live.items.find((i) => i.text === 'Post-tool text').seq
+    const batchCount = f.node.all('session.items').length
+    writeTranscript(f.directory, [
+      ...seedSteps,
+      userStep(first - 1, 'Post-tool text', at(first)),
+      toolStep(first, at(first + 1), [viewFile('/tmp/a'), viewFile('/tmp/b')], { content: 'Checking a and b.' }),
+      resultStep(first + 1, 'contents of a', at(first + 2)),
+      resultStep(first + 2, 'contents of b', at(first + 3)),
+      replyStep(first + 3, 'Files checked', at(first + 4)),
+    ])
+    const finalItem = live.items.find((i) => i.text === 'Files checked')
+    await until('post-tool text turn handed off cleanly', () => f.node.all('session.items').slice(batchCount)
+      .find((batch) => batch.history === live.history && batch.update === true && batch.items?.some((i) => i.id === finalItem.id)))
+    const merged = assertStableIncrementalIds(f.node.all('session.items').slice(startBatch), live.history)
+    assert.equal(merged.get(tc1Item.id)?.kind, 'tool_use')
+    assert.equal(merged.get(lateText.id)?.kind, 'text')
+    assert.deepEqual(f.rotations().slice(seedRotations), [])
+  }
+
+  // 3. Text chunks spanning sibling tool completion ("Part 1 " -> tc1, tc2 -> tc1 done -> "Part 2." -> tc2 done)
+  //    plus early parallel completion before tc3, followed by a thoughtless/textless round-2 tool call (tc4).
+  //    Note on ACP boundary: once ALL known tools on a step finish (no in-flight siblings), ACP has no response-boundary
+  //    marker, so the next tool_call opens a fresh PLANNER_RESPONSE (matching consecutive thoughtless/textless rounds).
+  {
+    const f = await fixture(t)
+    writeTranscript(f.directory, seedSteps)
+    await f.node.peer.call('session.items', { session_id: SESSION })
+    const seedRotations = f.rotations().length
+    const startBatch = f.node.all('session.items').length
+    await f.node.peer.call('session.send', { session_id: SESSION, text: 'Parallel span', client_msg_id: 'msg-par-span' })
+    await until('prompt started', () => f.calls().some((c) => c.method === 'session/prompt'))
+    f.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Read interleaved parallel calls' } })
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Part 1 ' } })
+    await until('part 1 delta', () => f.node.last('session.delta')?.text === 'Part 1 ')
+    f.update({ sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } })
+    f.update({ sessionUpdate: 'tool_call', toolCallId: 'tc2', title: 'view_file', rawInput: { AbsolutePath: '/tmp/b' } })
+    await until('tc1+tc2 pushed', async () => (await f.node.peer.call('session.items', { session_id: SESSION })).items.filter((i) => i.kind === 'tool_use').length === 2)
+    f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', rawOutput: 'contents of a' })
+    await until('tc1 result pushed', async () => (await f.node.peer.call('session.items', { session_id: SESSION })).items.some((i) => i.text === 'contents of a'))
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Part 2.' } })
+    await until('part 2 delta', () => f.node.last('session.delta')?.text === 'Part 2.')
+    f.update({ sessionUpdate: 'tool_call', toolCallId: 'tc3', title: 'view_file', rawInput: { AbsolutePath: '/tmp/c' } })
+    await until('tc3 pushed', async () => (await f.node.peer.call('session.items', { session_id: SESSION })).items.filter((i) => i.kind === 'tool_use').length === 3)
+    f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc3', status: 'completed', rawOutput: 'contents of c' })
+    f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc2', status: 'completed', rawOutput: 'contents of b' })
+    await until('round 1 completed', async () => (await f.node.peer.call('session.items', { session_id: SESSION })).items.filter((i) => i.kind === 'tool_result').length === 3)
+    // Next round starts directly with a tool call (no thinking, no text) after all round-1 tools finished.
+    f.update({ sessionUpdate: 'tool_call', toolCallId: 'tc4', title: 'view_file', rawInput: { AbsolutePath: '/tmp/d' } })
+    f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc4', status: 'completed', rawOutput: 'contents of d' })
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Files checked' } })
+    f.update({ end: true })
+    const live = await until('parallel span turn settled live', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.items.some((i) => i.text === 'Files checked') ? page : null
+    })
+    const uses = live.items.filter((i) => i.kind === 'tool_use')
+    const results = live.items.filter((i) => i.kind === 'tool_result')
+    const mergedText = live.items.find((i) => i.text === 'Part 1 Part 2.')
+    assert.ok(mergedText)
+    assert.equal(uses.length, 4)
+    assert.equal(uses[0].seq, mergedText.seq)
+    assert.equal(uses[1].seq, mergedText.seq)
+    assert.equal(uses[2].seq, mergedText.seq)
+    assert.notEqual(uses[3].seq, mergedText.seq)
+    const at = (seq) => wholeSecondLater(live.items.find((i) => i.seq === seq).ts)
+    const first = live.items.find((i) => i.text === 'Parallel span').seq
+    assert.deepEqual(results.map((i) => [i.seq, i.text]), [
+      [first + 2, 'contents of a'],
+      [first + 3, 'contents of b'],
+      [first + 4, 'contents of c'],
+      [first + 6, 'contents of d'],
+    ])
+    const batchCount = f.node.all('session.items').length
+    writeTranscript(f.directory, [
+      ...seedSteps,
+      userStep(first - 1, 'Parallel span', at(first)),
+      toolStep(first, at(first + 1), [viewFile('/tmp/a'), viewFile('/tmp/b'), viewFile('/tmp/c')], {
+        thinking: 'Read interleaved parallel calls',
+        content: 'Part 1 Part 2.',
+      }),
+      resultStep(first + 1, 'contents of a', at(first + 2)),
+      resultStep(first + 2, 'contents of b', at(first + 3)),
+      resultStep(first + 3, 'contents of c', at(first + 4)),
+      toolStep(first + 4, at(first + 5), [viewFile('/tmp/d')]),
+      resultStep(first + 5, 'contents of d', at(first + 6)),
+      replyStep(first + 6, 'Files checked', at(first + 7)),
+    ])
+    const finalItem = live.items.find((i) => i.text === 'Files checked')
+    await until('parallel span handed off cleanly', () => f.node.all('session.items').slice(batchCount)
+      .find((batch) => batch.history === live.history && batch.update === true && batch.items?.some((i) => i.id === finalItem.id)))
+    assertStableIncrementalIds(f.node.all('session.items').slice(startBatch), live.history)
+    assert.deepEqual(f.rotations().slice(seedRotations), [])
+  }
+
+  // 4. Single tool call where text arrives while the tool is still running attaches text to #0 while tc1 stays #1.
   const f3 = await liveToolTurn(t, [
     { sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } },
     { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reading a now.' } },
@@ -469,6 +600,8 @@ test('interleaved post-tool text and early parallel tool completion stay in one 
   const use3 = f3.live.items.find((item) => item.kind === 'tool_use')
   const text3 = f3.live.items.find((item) => item.text === 'Reading a now.')
   assert.equal(use3.seq, text3.seq)
+  assert.match(text3.id, /#0$/)
+  assert.match(use3.id, /#1$/)
   writeTranscript(f3.directory, [
     ...seedSteps,
     userStep(f3.first - 1, 'Check the files', f3.at(f3.first)),
@@ -479,6 +612,7 @@ test('interleaved post-tool text and early parallel tool completion stay in one 
   const final3 = f3.live.items.find((item) => item.text === 'Files checked')
   await until('single-tool post-call text handed off cleanly', () => f3.node.all('session.items').slice(f3.batchCount)
     .find((batch) => batch.history === f3.live.history && batch.update === true && batch.items?.some((item) => item.id === final3.id)))
+  assertStableIncrementalIds(f3.node.all('session.items'), f3.live.history)
   assert.deepEqual(f3.rotations().slice(f3.seedRotations), [])
 })
 
@@ -489,22 +623,22 @@ test('a real kind mismatch between live and export still rotates and names both 
     { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', rawOutput: 'contents of a' },
   ])
   const { live, at, first } = f
-  // Export omits the thinking block from the merged step, shifting tool_use into #0 where live showed thinking.
+  // Export omits thinking and puts content at #0 where live showed thinking, triggering a real kind divergence.
   writeTranscript(f.directory, [
     ...seedSteps,
     userStep(first - 1, 'Check the files', at(first)),
-    toolStep(first, at(first + 1), [viewFile('/tmp/a')]),
+    toolStep(first, at(first + 1), [viewFile('/tmp/a')], { content: 'Exported prose instead of thought' }),
     resultStep(first + 1, 'contents of a', at(first + 2)),
     replyStep(first + 2, 'Files checked', at(first + 3)),
   ])
-  const page = await until('missing thinking rotates history', async () => {
+  const page = await until('kind mismatch rotates history', async () => {
     const candidate = await f.node.peer.call('session.items', { session_id: SESSION })
     return candidate.history !== live.history && candidate.committed_to_seq === undefined ? candidate : null
   })
   assert.equal(page.items.filter((item) => item.kind === 'tool_use').length, 1)
   const lines = f.rotations().slice(f.seedRotations)
   assert.equal(lines.length, 1)
-  assert.match(lines[0], new RegExp(`reason=projected-handoff-divergence field=kind kinds=thinking/tool_use item=${first + 1}@`))
+  assert.match(lines[0], new RegExp(`reason=projected-handoff-divergence field=kind kinds=thinking/text item=${first + 1}@`))
 })
 
 test('a result the export pairs with another call still rotates', async (t) => {
@@ -650,6 +784,63 @@ test('delayed steer export keeps steered input ahead of the next round thinking 
   assert.equal(settled.items.find((item) => item.id === liveSteer.id)?.queued, true)
   assert.equal(settled.items.find((item) => item.id === livePart2.id)?.text, 'Part two done.')
   assert.deepEqual(f.rotations().slice(seedRotations), [])
+
+  // 2. Delayed steer when the next round starts directly with a tool_call (no thinking, no narration) still puts
+  //    prior reply -> steered input -> next tool_call + result + reply with zero rotations.
+  const f2 = await fixture(t)
+  writeTranscript(f2.directory, seedSteps)
+  await f2.node.peer.call('session.items', { session_id: SESSION })
+  const seedRot2 = f2.rotations().length
+  await f2.node.peer.call('session.send', { session_id: SESSION, text: 'Check part one', client_msg_id: 'msg-dstool-1' })
+  await until('prompt 1 started', () => f2.calls().filter((c) => c.method === 'session/prompt').length === 1)
+  f2.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Part one ' } })
+  await until('part 1 streaming', () => f2.node.last('session.delta')?.text === 'Part one ')
+  assert.deepEqual(await f2.node.peer.call('session.send', {
+    session_id: SESSION, text: 'Run file check now', steer: true, client_msg_id: 'msg-dstool-2',
+  }), { ok: true })
+  await until('steer prompt started', () => f2.calls().filter((c) => c.method === 'session/prompt').length === 2)
+  f2.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done.' } })
+  await until('part 1 finished streaming', () => f2.node.last('session.delta')?.text === 'Part one done.')
+
+  // Next round starts directly with a tool_call before the steered input flushes to disk.
+  f2.update({ sessionUpdate: 'tool_call', toolCallId: 'steer-tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/steer' } })
+  f2.update({ sessionUpdate: 'tool_call_update', toolCallId: 'steer-tc1', status: 'completed', rawOutput: 'steer contents' })
+  f2.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Steer check complete.' } })
+  f2.update({ end: true })
+
+  const live2 = await until('delayed steer direct-tool reply settled live', async () => {
+    const page = await f2.node.peer.call('session.items', { session_id: SESSION })
+    return page.items.some((item) => item.text === 'Steer check complete.') ? page : null
+  })
+  const p1Text = live2.items.find((item) => item.text === 'Part one done.')
+  const steer2 = live2.items.find((item) => item.text === 'Run file check now')
+  const tool2 = live2.items.find((item) => item.kind === 'tool_use')
+  const res2 = live2.items.find((item) => item.kind === 'tool_result')
+  const reply2 = live2.items.find((item) => item.text === 'Steer check complete.')
+  assert.ok(p1Text && steer2 && tool2 && res2 && reply2)
+  assert.equal(steer2.seq, p1Text.seq + 1, 'steered input follows prior reply before direct tool call')
+  assert.equal(tool2.seq, steer2.seq + 1, 'direct tool call opens a fresh step after steered input')
+  assert.equal(res2.seq, tool2.seq + 1)
+  assert.equal(reply2.seq, res2.seq + 1)
+
+  const at2 = (seq) => wholeSecondLater(live2.items.find((item) => item.seq === seq).ts)
+  const first2 = live2.items.find((item) => item.text === 'Check part one').seq
+  const batchCount2 = f2.node.all('session.items').length
+  writeTranscript(f2.directory, [
+    ...seedSteps,
+    userStep(first2 - 1, 'Check part one', at2(first2)),
+    replyStep(first2, 'Part one done.', at2(first2 + 1)),
+    userStep(first2 + 1, 'Run file check now', at2(first2 + 2)),
+    toolStep(first2 + 2, at2(first2 + 3), [viewFile('/tmp/steer')]),
+    resultStep(first2 + 3, 'steer contents', at2(first2 + 4)),
+    replyStep(first2 + 4, 'Steer check complete.', at2(first2 + 5)),
+  ])
+  await until('delayed steer direct-tool turn handed off cleanly', () => f2.node.all('session.items').slice(batchCount2)
+    .find((batch) => batch.history === live2.history && batch.update === true && batch.items?.some((item) => item.id === reply2.id)))
+  const settled2 = await f2.node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(settled2.history, live2.history)
+  assert.equal(settled2.items.find((item) => item.id === steer2.id)?.queued, true)
+  assert.deepEqual(f2.rotations().slice(seedRot2), [])
 })
 
 test('ACP-confirmed interrupted turn hands off when export matches and rotates on real interrupted error divergence', async (t) => {
@@ -752,7 +943,75 @@ test('ACP-confirmed interrupted turn hands off when export matches and rotates o
   assert.equal(page3.items.filter((item) => item.kind === 'notice' && item.text === '已中断').length, 1)
 })
 
-test('autonomous wake aligns wake notice seq on equivalent export (zero rotations) and still rotates on real divergence', async (t) => {
+test('autonomous wake aligns 0, 1, and 2 SYSTEM_MESSAGE notices without false rotations and still rotates on real divergence', async (t) => {
+  const wakeFixtureSteps = readFileSync(new URL('./fixtures/autonomous-wake.jsonl', import.meta.url), 'utf8')
+    .trim().split('\n').map((line) => JSON.parse(line))
+
+  function writeIdleSummary(tctx, directory, stepCount, ts) {
+    const db = new DatabaseSync(join(directory, 'config', 'conversation_summaries.db'))
+    db.exec('CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+    db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, 0, 0, ?, ?, ?, ?)')
+      .run(RAW, 'CASCADE_RUN_STATUS_IDLE', stepCount, 'Wake Test', '[]', ts)
+    tctx.after(() => db.close())
+  }
+
+  async function startTextOnlyWake(tctx, priorSteps, exportedSteps, replyText) {
+    const f = await fixture(tctx)
+    writeTranscript(f.directory, seedSteps)
+    await f.node.peer.call('session.items', { session_id: SESSION })
+    await f.node.peer.call('session.send', { session_id: SESSION, text: 'Warm wake worker' })
+    await until('warm prompt started', () => f.calls().some((c) => c.method === 'session/prompt'))
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Warm reply' } })
+    f.update({ end: true })
+    await until('warm reply visible', async () => (await f.node.peer.call('session.items', { session_id: SESSION })).items.some((i) => i.text === 'Warm reply'))
+    // Replace transcript with the fixture's priorSteps so pending clears cleanly via structural rewrite.
+    writeTranscript(f.directory, priorSteps)
+    writeIdleSummary(tctx, f.directory, priorSteps.length, priorSteps.at(-1).created_at)
+    await until('fixture priorSteps settled', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.committed_to_seq === undefined && page.to_seq === priorSteps.length && page.items.some((i) => i.text === 'Show the chart.') ? page : null
+    })
+    const wakeRotBefore = f.rotations().length
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: replyText } })
+    const live = await until('live text-only wake visible', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.items.some((i) => i.wake === true) && f.node.last('session.delta')?.text === replyText ? page : null
+    })
+    const liveWake = live.items.find((i) => i.wake === true)
+    writeTranscript(f.directory, exportedSteps)
+    writeIdleSummary(tctx, f.directory, exportedSteps.length, exportedSteps.at(-1).created_at)
+    const settled = await until('text-only wake settled cleanly', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.committed_to_seq === undefined && page.items.some((i) => i.text === replyText) ? page : null
+    })
+    return { f, live, liveWake, settled, wakeRotBefore }
+  }
+
+  // 1. Zero SYSTEM_MESSAGE steps (observed-wake receipt, matching stream.test.js:985): wake seq stays 4, 0 rotations.
+  {
+    const prior = wakeFixtureSteps.slice(0, 3)
+    const exported = [...prior, { ...wakeFixtureSteps[5], step_index: 3 }]
+    const r = await startTextOnlyWake(t, prior, exported, 'The check is complete.')
+    assert.equal(r.settled.history, r.live.history)
+    assert.deepEqual(r.f.rotations().slice(r.wakeRotBefore), [])
+    const settledWake = r.settled.items.find((i) => i.wake === true)
+    assert.equal(settledWake?.id, r.liveWake.id)
+    assert.equal(settledWake?.seq, 4)
+  }
+
+  // 2. Two SYSTEM_MESSAGE steps (replaying test/fixtures/autonomous-wake.jsonl): wake updates to seq 6 in place, 0 rotations.
+  {
+    const prior = wakeFixtureSteps.slice(0, 3)
+    const exported = wakeFixtureSteps.slice(0, 6)
+    const r = await startTextOnlyWake(t, prior, exported, 'The check is complete.')
+    assert.equal(r.settled.history, r.live.history)
+    assert.deepEqual(r.f.rotations().slice(r.wakeRotBefore), [])
+    const settledWake = r.settled.items.find((i) => i.wake === true)
+    assert.equal(settledWake?.id, r.liveWake.id)
+    assert.equal(settledWake?.seq, 6)
+    assert.equal(r.settled.items.some((i) => i.text === 'The check is complete.'), true)
+  }
+
   async function startWarmedWake(tctx, sysContent, exportExtra) {
     const f = await fixture(tctx)
     writeTranscript(f.directory, seedSteps)
@@ -793,7 +1052,7 @@ test('autonomous wake aligns wake notice seq on equivalent export (zero rotation
     const wakeUse = wakeLive.items.find((item) => item.kind === 'tool_use')
     const wakeResult = wakeLive.items.find((item) => item.kind === 'tool_result' && item.text === 'wake data')
     assert.ok(wakeNotice && wakeThought && wakeUse && wakeResult)
-    assert.equal(wakeNotice.seq, wakeUse.seq, 'live wake notice seq matches the resumed model step')
+    assert.ok(wakeNotice.seq <= wakeUse.seq, 'live wake notice precedes or shares the resumed model step')
     assert.equal(wakeThought.seq, wakeUse.seq, 'autonomous wake merges thinking and tool_use into one step')
     assert.equal(wakeResult.seq, wakeUse.seq + 1)
 
@@ -805,15 +1064,11 @@ test('autonomous wake aligns wake notice seq on equivalent export (zero rotation
       ...exportExtra({ wakeUse, wakeResult }),
     ]
     writeTranscript(f.directory, exported)
-    const db = new DatabaseSync(join(f.directory, 'config', 'conversation_summaries.db'))
-    db.exec('CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
-    db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, 0, 0, ?, ?, ?, ?)')
-      .run(RAW, 'CASCADE_RUN_STATUS_IDLE', exported.length, 'Wake Test', '[]', wholeSecondLater(wakeResult.ts))
-    tctx.after(() => db.close())
+    writeIdleSummary(tctx, f.directory, exported.length, wholeSecondLater(wakeResult.ts))
     return { f, wakeLive, wakeNotice, wakeThought, wakeUse, wakeResult, wakeRotBefore, batchCount }
   }
 
-  // 1. Equivalent wake with real SYSTEM_MESSAGE task notice hands off with zero rotations and delivers the task notice.
+  // 3. Single SYSTEM_MESSAGE task notice with thinking + tool_call hands off with zero rotations and delivers the task notice.
   const aligned = await startWarmedWake(
     t,
     '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-01-01T00:00:05Z sender=agy/task-1 content=Task id "agy/task-1" finished with result:\nok\n</SYSTEM_MESSAGE>',
@@ -830,16 +1085,16 @@ test('autonomous wake aligns wake notice seq on equivalent export (zero rotation
   assert.equal(wakeSettled.history, aligned.wakeLive.history)
   assert.deepEqual(aligned.f.rotations().slice(aligned.wakeRotBefore), [])
   assert.equal(wakeSettled.items.find((item) => item.wake === true)?.id, aligned.wakeNotice.id)
-  assert.equal(wakeSettled.items.find((item) => item.wake === true)?.seq, aligned.wakeNotice.seq)
+  assert.equal(wakeSettled.items.find((item) => item.wake === true)?.seq, aligned.wakeUse.seq)
   assert.equal(wakeSettled.items.find((item) => item.id === aligned.wakeUse.id)?.kind, 'tool_use')
   assert.equal(wakeSettled.items.some((item) => item.kind === 'notice' && item.task?.title === 'task-1'), true)
 
-  // 2. Real wake-step divergence (export drops the thinking block from step 5) still rotates history once.
+  // 4. Real wake-step divergence (export drops thinking and replaces #0 with content) still rotates history once.
   const diverged = await startWarmedWake(
     t,
     'Background job completed.',
     ({ wakeUse, wakeResult }) => [
-      toolStep(5, wholeSecondLater(wakeUse.ts), [viewFile('/tmp/wake')]),
+      toolStep(5, wholeSecondLater(wakeUse.ts), [viewFile('/tmp/wake')], { content: 'Unexpected wake prose' }),
       resultStep(6, 'wake data', wholeSecondLater(wakeResult.ts)),
       replyStep(7, 'Wake summary', wholeSecondLater(wakeResult.ts)),
     ],
@@ -849,7 +1104,7 @@ test('autonomous wake aligns wake notice seq on equivalent export (zero rotation
     return page.committed_to_seq === undefined && page.history !== diverged.wakeLive.history ? page : null
   })
   assert.equal(diverged.f.rotations().slice(diverged.wakeRotBefore).length, 1)
-  assert.match(diverged.f.rotations().slice(diverged.wakeRotBefore)[0], /field=kind kinds=thinking\/tool_use/)
+  assert.match(diverged.f.rotations().slice(diverged.wakeRotBefore)[0], /field=kind kinds=thinking\/text/)
   assert.equal(divSettled.items.filter((item) => item.kind === 'tool_use').length, 1)
 })
 
@@ -926,6 +1181,76 @@ test('pending unexported overlay does not mask rewritten text, branch rewrites, 
   })
   assert.deepEqual(p4.items.map((item) => item.text), ['Seed'])
   assert.equal(c4.f.rotations().slice(c4.seedRotations).length, 1)
+
+  // 5. Export rewriting the pre-tool narration step index with DIFFERENT content releases pending after expiry and rotates.
+  {
+    const f = await fixture(t, { exportSettleTimeoutMs: 120, exportPollMs: 20, watchPollMs: 20 })
+    writeTranscript(f.directory, seedSteps)
+    await f.node.peer.call('session.items', { session_id: SESSION })
+    const seedRotations = f.rotations().length
+    await f.node.peer.call('session.send', { session_id: SESSION, text: 'Narration rewrite', client_msg_id: 'msg-nar-rw' })
+    await until('prompt started', () => f.calls().some((c) => c.method === 'session/prompt'))
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Preparing.' } })
+    await until('narration delta', () => f.node.last('session.delta')?.text === 'Preparing.')
+    f.update({ sessionUpdate: 'tool_call', toolCallId: 'nar-tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } })
+    f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'nar-tc1', status: 'completed', rawOutput: 'ok' })
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Final answer.' } })
+    f.update({ end: true })
+    const live = await until('narration turn settled pending', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.committed_to_seq === 2 && page.items.some((i) => i.text === 'Final answer.') ? page : null
+    })
+    const liveUser = live.items.find((i) => i.text === 'Narration rewrite')
+    const liveNar = live.items.find((i) => i.text === 'Preparing.')
+    writeTranscript(f.directory, [
+      ...seedSteps,
+      userStep(2, 'Narration rewrite', wholeSecondLater(liveUser.ts)),
+      replyStep(3, 'Completely different exported reply.', wholeSecondLater(liveNar.ts)),
+    ])
+    const page = await until('rewritten narration slot releases pending and rotates', async () => {
+      const candidate = await f.node.peer.call('session.items', { session_id: SESSION })
+      return candidate.committed_to_seq === undefined && candidate.history !== live.history ? candidate : null
+    })
+    assert.equal(page.items.at(-1)?.text, 'Completely different exported reply.')
+    assert.equal(f.rotations().slice(seedRotations).length, 1)
+  }
+
+  // 6. waitForInput with a truncated steer (disk exports only the first prompt + reply and drops the steer)
+  //    releases pending after the settle deadline and rotates history instead of staying masked forever.
+  {
+    const f = await fixture(t, { exportSettleTimeoutMs: 120, exportPollMs: 20, watchPollMs: 20 })
+    writeTranscript(f.directory, seedSteps)
+    await f.node.peer.call('session.items', { session_id: SESSION })
+    const seedRotations = f.rotations().length
+    await f.node.peer.call('session.send', { session_id: SESSION, text: 'Steer base', client_msg_id: 'msg-wfi-1' })
+    await until('prompt 1 started', () => f.calls().filter((c) => c.method === 'session/prompt').length === 1)
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Base reply.' } })
+    await until('base reply delta', () => f.node.last('session.delta')?.text === 'Base reply.')
+    assert.deepEqual(await f.node.peer.call('session.send', {
+      session_id: SESSION, text: 'Dropped steer', steer: true, client_msg_id: 'msg-wfi-2',
+    }), { ok: true })
+    await until('steer prompt started', () => f.calls().filter((c) => c.method === 'session/prompt').length === 2)
+    // End turn immediately while steer is still deferred so finishSteerInputs sets missingSteers -> waitForInput: true.
+    f.update({ end: true })
+    const live = await until('steered turn settled pending with waitForInput', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.committed_to_seq === 2 && page.items.some((i) => i.text === 'Dropped steer') ? page : null
+    })
+    const liveUser = live.items.find((i) => i.text === 'Steer base')
+    const liveReply = live.items.find((i) => i.text === 'Base reply.')
+    writeTranscript(f.directory, [
+      ...seedSteps,
+      userStep(2, 'Steer base', wholeSecondLater(liveUser.ts)),
+      replyStep(3, 'Base reply.', wholeSecondLater(liveReply.ts)),
+    ])
+    const page = await until('truncated steer releases waitForInput pending and rotates', async () => {
+      const candidate = await f.node.peer.call('session.items', { session_id: SESSION })
+      return candidate.committed_to_seq === undefined && candidate.history !== live.history ? candidate : null
+    })
+    assert.equal(page.items.some((i) => i.text === 'Dropped steer'), false)
+    assert.equal(page.items.filter((i) => i.kind !== 'turn_duration').at(-1)?.text, 'Base reply.')
+    assert.equal(f.rotations().slice(seedRotations).length, 1)
+  }
 })
 
 test('checkpoint-served pages and session.item preserve adopted handoff IDs from disk slice and cached baseSteps', async (t) => {
