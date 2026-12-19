@@ -3171,15 +3171,19 @@ test('desktop history token carries content-v4 and resets subscribers resubscrib
   await node.ready
 
   const page = await node.peer.call('session.items', { session_id })
-  assert.match(page.history, /:no-tool-media:content-v4:/)
+  assert.match(page.history, /:no-tool-media:content-v4:swarm-hint:tool-slots:/)
   assert.equal(page.items[0].text, 'Check')
 
-  const legacyHistory = page.history.replace(':content-v4:', ':')
-  assert.notEqual(legacyHistory, page.history)
-  const before = node.all('session.items').length
-  await node.peer.call('session.watch', { session_id, since_seq: 1, history: legacyHistory })
-  await waitUntil('desktop content-v4 history reset emitted', () =>
-    node.all('session.items').slice(before).some(m => m.history === page.history))
+  for (const legacyHistory of [
+    page.history.replace(':content-v4:', ':'),
+    page.history.replace(':tool-slots:', ':'),
+  ]) {
+    assert.notEqual(legacyHistory, page.history)
+    const before = node.all('session.items').length
+    await node.peer.call('session.watch', { session_id, since_seq: 1, history: legacyHistory })
+    await waitUntil('desktop history reset emitted', () =>
+      node.all('session.items').slice(before).some(m => m.history === page.history))
+  }
 })
 
 test('desktop emits is_subagent and parent_session_id for subagent conversations (#14817)', async t => {

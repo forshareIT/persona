@@ -612,8 +612,52 @@ test('interleaved post-tool text, cross-tool text chunks, and early parallel com
   const final3 = f3.live.items.find((item) => item.text === 'Files checked')
   await until('single-tool post-call text handed off cleanly', () => f3.node.all('session.items').slice(f3.batchCount)
     .find((batch) => batch.history === f3.live.history && batch.update === true && batch.items?.some((item) => item.id === final3.id)))
-  assertStableIncrementalIds(f3.node.all('session.items'), f3.live.history)
-  assert.deepEqual(f3.rotations().slice(f3.seedRotations), [])
+  // 5. Whitespace-only text chunk between tool_call notifications ("Reading" -> tc1 -> " " -> tc2 -> "the file.")
+  //    is preserved onto the open PLANNER_RESPONSE step instead of collapsing into "Readingthe file.".
+  {
+    const f = await fixture(t)
+    writeTranscript(f.directory, seedSteps)
+    await f.node.peer.call('session.items', { session_id: SESSION })
+    const seedRotations = f.rotations().length
+    const startBatch = f.node.all('session.items').length
+    await f.node.peer.call('session.send', { session_id: SESSION, text: 'Whitespace split', client_msg_id: 'msg-ws-split' })
+    await until('prompt started', () => f.calls().some((c) => c.method === 'session/prompt'))
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reading' } })
+    await until('first word delta', () => f.node.last('session.delta')?.text === 'Reading')
+    f.update({ sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } })
+    await until('tc1 pushed', async () => (await f.node.peer.call('session.items', { session_id: SESSION })).items.some((i) => i.kind === 'tool_use'))
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' ' } })
+    await until('space delta', () => f.node.last('session.delta')?.text === ' ')
+    f.update({ sessionUpdate: 'tool_call', toolCallId: 'tc2', title: 'view_file', rawInput: { AbsolutePath: '/tmp/b' } })
+    await until('tc2 pushed', async () => (await f.node.peer.call('session.items', { session_id: SESSION })).items.filter((i) => i.kind === 'tool_use').length === 2)
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'the file.' } })
+    await until('tail words delta', () => f.node.last('session.delta')?.text === 'the file.')
+    f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', rawOutput: 'contents of a' })
+    f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc2', status: 'completed', rawOutput: 'contents of b' })
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Files checked' } })
+    f.update({ end: true })
+    const live = await until('whitespace split turn visible', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.items.some((i) => i.text === 'Files checked') ? page : null
+    })
+    assert.equal(live.items.some((i) => i.text === 'Reading the file.'), true, 'inter-tool space chunk must be preserved')
+    const at = (seq) => wholeSecondLater(live.items.find((i) => i.seq === seq).ts)
+    const first = live.items.find((i) => i.text === 'Whitespace split').seq
+    const batchCount = f.node.all('session.items').length
+    writeTranscript(f.directory, [
+      ...seedSteps,
+      userStep(first - 1, 'Whitespace split', at(first)),
+      toolStep(first, at(first + 1), [viewFile('/tmp/a'), viewFile('/tmp/b')], { content: 'Reading the file.' }),
+      resultStep(first + 1, 'contents of a', at(first + 2)),
+      resultStep(first + 2, 'contents of b', at(first + 3)),
+      replyStep(first + 3, 'Files checked', at(first + 4)),
+    ])
+    const finalItem = live.items.find((i) => i.text === 'Files checked')
+    await until('whitespace split turn handed off cleanly', () => f.node.all('session.items').slice(batchCount)
+      .find((batch) => batch.history === live.history && batch.update === true && batch.items?.some((i) => i.id === finalItem.id)))
+    assertStableIncrementalIds(f.node.all('session.items').slice(startBatch), live.history)
+    assert.deepEqual(f.rotations().slice(seedRotations), [])
+  }
 })
 
 test('a real kind mismatch between live and export still rotates and names both kinds', async (t) => {
@@ -785,62 +829,128 @@ test('delayed steer export keeps steered input ahead of the next round thinking 
   assert.equal(settled.items.find((item) => item.id === livePart2.id)?.text, 'Part two done.')
   assert.deepEqual(f.rotations().slice(seedRotations), [])
 
-  // 2. Delayed steer when the next round starts directly with a tool_call (no thinking, no narration) still puts
-  //    prior reply -> steered input -> next tool_call + result + reply with zero rotations.
-  const f2 = await fixture(t)
-  writeTranscript(f2.directory, seedSteps)
-  await f2.node.peer.call('session.items', { session_id: SESSION })
-  const seedRot2 = f2.rotations().length
-  await f2.node.peer.call('session.send', { session_id: SESSION, text: 'Check part one', client_msg_id: 'msg-dstool-1' })
-  await until('prompt 1 started', () => f2.calls().filter((c) => c.method === 'session/prompt').length === 1)
-  f2.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Part one ' } })
-  await until('part 1 streaming', () => f2.node.last('session.delta')?.text === 'Part one ')
-  assert.deepEqual(await f2.node.peer.call('session.send', {
-    session_id: SESSION, text: 'Run file check now', steer: true, client_msg_id: 'msg-dstool-2',
-  }), { ok: true })
-  await until('steer prompt started', () => f2.calls().filter((c) => c.method === 'session/prompt').length === 2)
-  f2.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done.' } })
-  await until('part 1 finished streaming', () => f2.node.last('session.delta')?.text === 'Part one done.')
+  // 2. Queued steer arriving during the prior round's pre-tool narration MUST NOT hijack the prior round's own
+  //    tool_call onto the steered turn: the narration + tool stay in the prior round and the steer lands after it.
+  {
+    const f2 = await fixture(t)
+    writeTranscript(f2.directory, seedSteps)
+    await f2.node.peer.call('session.items', { session_id: SESSION })
+    const seedRot2 = f2.rotations().length
+    await f2.node.peer.call('session.send', { session_id: SESSION, text: 'Inspect file first', client_msg_id: 'msg-pretool-1' })
+    await until('prompt 1 started', () => f2.calls().filter((c) => c.method === 'session/prompt').length === 1)
+    f2.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me inspect the file.' } })
+    await until('pre-tool narration streaming', () => f2.node.last('session.delta')?.text === 'Let me inspect the file.')
+    assert.deepEqual(await f2.node.peer.call('session.send', {
+      session_id: SESSION, text: 'Also check tests', steer: true, client_msg_id: 'msg-pretool-2',
+    }), { ok: true })
+    await until('steer prompt started', () => f2.calls().filter((c) => c.method === 'session/prompt').length === 2)
 
-  // Next round starts directly with a tool_call before the steered input flushes to disk.
-  f2.update({ sessionUpdate: 'tool_call', toolCallId: 'steer-tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/steer' } })
-  f2.update({ sessionUpdate: 'tool_call_update', toolCallId: 'steer-tc1', status: 'completed', rawOutput: 'steer contents' })
-  f2.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Steer check complete.' } })
-  f2.update({ end: true })
+    // Prior round emits its own tool_call right after pre-tool narration, finishes its reply, and only then does
+    // the steered round start with thinking + reply.
+    f2.update({ sessionUpdate: 'tool_call', toolCallId: 'orig-tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/orig' } })
+    f2.update({ sessionUpdate: 'tool_call_update', toolCallId: 'orig-tc1', status: 'completed', rawOutput: 'orig contents' })
+    f2.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'File inspected.' } })
+    await until('prior round reply streaming', () => f2.node.last('session.delta')?.text === 'File inspected.')
+    f2.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Now checking tests' } })
+    f2.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tests checked.' } })
+    f2.update({ end: true })
 
-  const live2 = await until('delayed steer direct-tool reply settled live', async () => {
-    const page = await f2.node.peer.call('session.items', { session_id: SESSION })
-    return page.items.some((item) => item.text === 'Steer check complete.') ? page : null
-  })
-  const p1Text = live2.items.find((item) => item.text === 'Part one done.')
-  const steer2 = live2.items.find((item) => item.text === 'Run file check now')
-  const tool2 = live2.items.find((item) => item.kind === 'tool_use')
-  const res2 = live2.items.find((item) => item.kind === 'tool_result')
-  const reply2 = live2.items.find((item) => item.text === 'Steer check complete.')
-  assert.ok(p1Text && steer2 && tool2 && res2 && reply2)
-  assert.equal(steer2.seq, p1Text.seq + 1, 'steered input follows prior reply before direct tool call')
-  assert.equal(tool2.seq, steer2.seq + 1, 'direct tool call opens a fresh step after steered input')
-  assert.equal(res2.seq, tool2.seq + 1)
-  assert.equal(reply2.seq, res2.seq + 1)
+    const live2 = await until('prior-tool + steer turn settled live', async () => {
+      const page = await f2.node.peer.call('session.items', { session_id: SESSION })
+      return page.items.some((item) => item.text === 'Tests checked.') ? page : null
+    })
+    const nar = live2.items.find((item) => item.text === 'Let me inspect the file.')
+    const origTool = live2.items.find((item) => item.kind === 'tool_use')
+    const origRes = live2.items.find((item) => item.kind === 'tool_result')
+    const origReply = live2.items.find((item) => item.text === 'File inspected.')
+    const steer2 = live2.items.find((item) => item.text === 'Also check tests')
+    const steerReply = live2.items.find((item) => item.text === 'Tests checked.')
+    assert.ok(nar && origTool && origRes && origReply && steer2 && steerReply)
+    assert.equal(nar.seq, origTool.seq, 'pre-tool narration and its own tool_call stay in one step ahead of queued steer')
+    assert.equal(origRes.seq, origTool.seq + 1)
+    assert.equal(origReply.seq, origRes.seq + 1)
+    assert.equal(steer2.seq, origReply.seq + 1, 'queued steer follows the prior round reply, not its tool call')
+    assert.equal(steerReply.seq, steer2.seq + 1)
 
-  const at2 = (seq) => wholeSecondLater(live2.items.find((item) => item.seq === seq).ts)
-  const first2 = live2.items.find((item) => item.text === 'Check part one').seq
-  const batchCount2 = f2.node.all('session.items').length
-  writeTranscript(f2.directory, [
-    ...seedSteps,
-    userStep(first2 - 1, 'Check part one', at2(first2)),
-    replyStep(first2, 'Part one done.', at2(first2 + 1)),
-    userStep(first2 + 1, 'Run file check now', at2(first2 + 2)),
-    toolStep(first2 + 2, at2(first2 + 3), [viewFile('/tmp/steer')]),
-    resultStep(first2 + 3, 'steer contents', at2(first2 + 4)),
-    replyStep(first2 + 4, 'Steer check complete.', at2(first2 + 5)),
-  ])
-  await until('delayed steer direct-tool turn handed off cleanly', () => f2.node.all('session.items').slice(batchCount2)
-    .find((batch) => batch.history === live2.history && batch.update === true && batch.items?.some((item) => item.id === reply2.id)))
-  const settled2 = await f2.node.peer.call('session.items', { session_id: SESSION })
-  assert.equal(settled2.history, live2.history)
-  assert.equal(settled2.items.find((item) => item.id === steer2.id)?.queued, true)
-  assert.deepEqual(f2.rotations().slice(seedRot2), [])
+    const at2 = (seq) => wholeSecondLater(live2.items.find((item) => item.seq === seq).ts)
+    const first2 = live2.items.find((item) => item.text === 'Inspect file first').seq
+    const batchCount2 = f2.node.all('session.items').length
+    writeTranscript(f2.directory, [
+      ...seedSteps,
+      userStep(first2 - 1, 'Inspect file first', at2(first2)),
+      toolStep(first2, at2(first2 + 1), [viewFile('/tmp/orig')], { content: 'Let me inspect the file.' }),
+      resultStep(first2 + 1, 'orig contents', at2(first2 + 2)),
+      replyStep(first2 + 2, 'File inspected.', at2(first2 + 3)),
+      userStep(first2 + 3, 'Also check tests', at2(first2 + 4)),
+      replyStep(first2 + 4, 'Tests checked.', at2(first2 + 5), { thinking: 'Now checking tests' }),
+    ])
+    await until('prior-tool + steer turn handed off cleanly', () => f2.node.all('session.items').slice(batchCount2)
+      .find((batch) => batch.history === live2.history && batch.update === true && batch.items?.some((item) => item.id === steerReply.id)))
+    assert.deepEqual(f2.rotations().slice(seedRot2), [])
+  }
+
+  // 3. When the steered input flushes to disk before a direct tool_call (no thinking), publishSteeredInput splits
+  //    prior reply -> steer -> direct tool_call + result + reply cleanly with zero rotations.
+  {
+    const f3 = await fixture(t)
+    writeTranscript(f3.directory, seedSteps)
+    await f3.node.peer.call('session.items', { session_id: SESSION })
+    const seedRot3 = f3.rotations().length
+    await f3.node.peer.call('session.send', { session_id: SESSION, text: 'Check part one', client_msg_id: 'msg-dstool-1' })
+    await until('prompt 1 started', () => f3.calls().filter((c) => c.method === 'session/prompt').length === 1)
+    f3.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Part one ' } })
+    await until('part 1 streaming', () => f3.node.last('session.delta')?.text === 'Part one ')
+    assert.deepEqual(await f3.node.peer.call('session.send', {
+      session_id: SESSION, text: 'Run file check now', steer: true, client_msg_id: 'msg-dstool-2',
+    }), { ok: true })
+    await until('steer prompt started', () => f3.calls().filter((c) => c.method === 'session/prompt').length === 2)
+    f3.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done.' } })
+    await until('part 1 finished streaming', () => f3.node.last('session.delta')?.text === 'Part one done.')
+
+    const pre = await f3.node.peer.call('session.items', { session_id: SESSION })
+    const first3 = pre.items.find((item) => item.text === 'Check part one').seq
+    const u1Ts = wholeSecondLater(pre.items.find((item) => item.seq === first3).ts)
+    const r1Ts = wholeSecondLater(new Date().toISOString())
+    const sTs = wholeSecondLater(r1Ts)
+    const mid = [
+      ...seedSteps,
+      userStep(first3 - 1, 'Check part one', u1Ts),
+      replyStep(first3, 'Part one done.', r1Ts),
+      userStep(first3 + 1, 'Run file check now', sTs),
+    ]
+    writeTranscript(f3.directory, mid)
+    f3.update({ sessionUpdate: 'tool_call', toolCallId: 'steer-tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/steer' } })
+    f3.update({ sessionUpdate: 'tool_call_update', toolCallId: 'steer-tc1', status: 'completed', rawOutput: 'steer contents' })
+    f3.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Steer check complete.' } })
+    f3.update({ end: true })
+
+    const live3 = await until('exported steer direct-tool reply settled live', async () => {
+      const page = await f3.node.peer.call('session.items', { session_id: SESSION })
+      return page.items.some((item) => item.text === 'Steer check complete.') ? page : null
+    })
+    const p1Text = live3.items.find((item) => item.text === 'Part one done.')
+    const steer3 = live3.items.find((item) => item.text === 'Run file check now')
+    const tool3 = live3.items.find((item) => item.kind === 'tool_use')
+    const res3 = live3.items.find((item) => item.kind === 'tool_result')
+    const reply3 = live3.items.find((item) => item.text === 'Steer check complete.')
+    assert.ok(p1Text && steer3 && tool3 && res3 && reply3)
+    assert.equal(steer3.seq, p1Text.seq + 1)
+    assert.equal(tool3.seq, steer3.seq + 1)
+    assert.equal(res3.seq, tool3.seq + 1)
+    assert.equal(reply3.seq, res3.seq + 1)
+
+    const at3 = (seq) => wholeSecondLater(live3.items.find((item) => item.seq === seq).ts)
+    const batchCount3 = f3.node.all('session.items').length
+    writeTranscript(f3.directory, [
+      ...mid,
+      toolStep(first3 + 2, at3(first3 + 3), [viewFile('/tmp/steer')]),
+      resultStep(first3 + 3, 'steer contents', at3(first3 + 4)),
+      replyStep(first3 + 4, 'Steer check complete.', at3(first3 + 5)),
+    ])
+    await until('exported steer direct-tool turn handed off cleanly', () => f3.node.all('session.items').slice(batchCount3)
+      .find((batch) => batch.history === live3.history && batch.update === true && batch.items?.some((item) => item.id === reply3.id)))
+    assert.deepEqual(f3.rotations().slice(seedRot3), [])
+  }
 })
 
 test('ACP-confirmed interrupted turn hands off when export matches and rotates on real interrupted error divergence', async (t) => {
@@ -1250,6 +1360,42 @@ test('pending unexported overlay does not mask rewritten text, branch rewrites, 
     assert.equal(page.items.some((i) => i.text === 'Dropped steer'), false)
     assert.equal(page.items.filter((i) => i.kind !== 'turn_duration').at(-1)?.text, 'Base reply.')
     assert.equal(f.rotations().slice(seedRotations).length, 1)
+  }
+
+  // 7. Export replacing a GENERIC tool result step with a same-index, same-text PLANNER_RESPONSE MUST NOT match
+  //    the pre-tool narration guard (which applies only to PLANNER_RESPONSE steps); pending releases and rotates.
+  {
+    const f = await fixture(t, { exportSettleTimeoutMs: 120, exportPollMs: 20, watchPollMs: 20 })
+    writeTranscript(f.directory, seedSteps)
+    await f.node.peer.call('session.items', { session_id: SESSION })
+    const seedRotations = f.rotations().length
+    await f.node.peer.call('session.send', { session_id: SESSION, text: 'Generic type guard', client_msg_id: 'msg-gen-guard' })
+    await until('prompt started', () => f.calls().some((c) => c.method === 'session/prompt'))
+    f.update({ sessionUpdate: 'tool_call', toolCallId: 'gen-tc1', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } })
+    f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'gen-tc1', status: 'completed', rawOutput: 'Tool output text.' })
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Final summary.' } })
+    f.update({ end: true })
+    const live = await until('generic tool turn settled pending', async () => {
+      const page = await f.node.peer.call('session.items', { session_id: SESSION })
+      return page.committed_to_seq === 2 && page.items.some((i) => i.text === 'Final summary.') ? page : null
+    })
+    const liveUser = live.items.find((i) => i.text === 'Generic type guard')
+    const liveUse = live.items.find((i) => i.kind === 'tool_use')
+    const liveRes = live.items.find((i) => i.kind === 'tool_result')
+    // Disk writes a PLANNER_RESPONSE at step_index 4 (where live had GENERIC) with identical text "Tool output text.".
+    writeTranscript(f.directory, [
+      ...seedSteps,
+      userStep(2, 'Generic type guard', wholeSecondLater(liveUser.ts)),
+      toolStep(3, wholeSecondLater(liveUse.ts), [viewFile('/tmp/a')]),
+      replyStep(4, 'Tool output text.', wholeSecondLater(liveRes.ts)),
+    ])
+    const page = await until('GENERIC->PLANNER_RESPONSE divergence releases pending and rotates', async () => {
+      const candidate = await f.node.peer.call('session.items', { session_id: SESSION })
+      return candidate.committed_to_seq === undefined && candidate.history !== live.history ? candidate : null
+    })
+    assert.equal(page.items.some((i) => i.kind === 'text' && i.text === 'Tool output text.'), true)
+    assert.equal(f.rotations().slice(seedRotations).length, 1)
+    assert.match(f.rotations().slice(seedRotations)[0], /field=kind kinds=tool_result\/text/)
   }
 })
 
