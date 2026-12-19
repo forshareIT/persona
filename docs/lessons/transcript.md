@@ -530,14 +530,16 @@ the pane's own conversation and an index after the input.
 
 ## Antigravity's live steps and its export do not line up step for step (#35542)
 
-While a turn runs, the companion builds its steps from ACP updates: each thought run, text run and tool call becomes a
-`PLANNER_RESPONSE` of its own, and a tool call gets a synthetic `live_call_<turn>_<n>` id. The export can keep a whole
-model response in one step (`thinking`, `content` and `tool_calls` together) and names the call `call_<line>_<n>`.
-When the export replaces the live steps, match tool calls by pairing each live id with exactly one exported id, never
-by the literal id. A step the export merged, or one only it has, moves every later item to another slot: that is a
-real divergence, and the history token has to rotate. The rotation log names both kinds
-(`field=kind kinds=<shown>/<exported>`): `tool_use/tool_result` points at a merged step, `…/thinking` at thinking only
-the export has, `…/notice` at a system message the live turn did not show.
+While a turn runs, the companion builds its live steps from ACP updates: a tool call gets a synthetic
+`live_call_<turn>_<n>` id, while the export names it `call_<line>_<n>`. Keep one `PLANNER_RESPONSE` step per model
+response (`thinking`, `content`, and parallel `tool_calls` together, reserving each call's `GENERIC` result slot at
+`step_index + 1 + callIndex` so out-of-order completions still align, and closing the response on the first result or
+an input/wake boundary; #35572), and never mutate a step out of `thinking → content → tool_calls` order so already-pushed
+`#g` sub-indices stay stable. Keep `PLANNER_RESPONSE.status` as `RUNNING` until every parallel tool on that step has a
+result so foreground-work checks remain accurate. When the export replaces the live steps, match tool calls by pairing
+each live id with exactly one exported id, never by the literal id. Any remaining shape mismatch (such as thinking or a
+system message that only one side has) moves items to other slots: that is a real divergence, and the history token has
+to rotate. The rotation log names both kinds (`field=kind kinds=<shown>/<exported>`).
 
 ## Fold range reads carry the source history generation (#22899)
 
