@@ -375,6 +375,65 @@ import UIKit
         #expect(state.sendCount == 1)
     }
 
+    @Test func scheduledFocusAndResignDeferOffSynchronousUpdateAndCancelStaleTransitions() async throws {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try #require(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+        let previousKey = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        defer {
+            let wasKey = window.isKeyWindow
+            window.isHidden = true
+            window.rootViewController = nil
+            if wasKey { previousKey?.makeKey() }
+        }
+
+        let container = BoundedComposerContainer(typography: standardTypography)
+        container.frame = CGRect(x: 0, y: 0, width: 300, height: 44)
+        defer { container.textView.resignFirstResponder() }
+
+        // Attaching to a window with a pending focus request must not synchronously call becomeFirstResponder().
+        container.pendingFocusRequest = true
+        window.rootViewController?.view.addSubview(container)
+        #expect(!container.textView.isFirstResponder, "didMoveToWindow must defer becomeFirstResponder()")
+        await nextMainQueueTurn()
+        #expect(settle(window) { container.textView.isFirstResponder && !container.pendingFocusRequest })
+
+        // Programmatic blur must defer resignFirstResponder() off the synchronous call stack.
+        container.scheduleFocusTransition(focused: false)
+        #expect(container.textView.isFirstResponder, "scheduleFocusTransition(focused: false) must not resign synchronously")
+        await nextMainQueueTurn()
+        #expect(settle(window) { !container.textView.isFirstResponder })
+
+        // Rapid focus -> blur before the main queue drains cancels the stale focus transition.
+        container.scheduleFocusTransition(focused: true, retriesRemaining: 2)
+        #expect(!container.textView.isFirstResponder)
+        container.scheduleFocusTransition(focused: false)
+        await nextMainQueueTurn()
+        #expect(!container.textView.isFirstResponder)
+        #expect(!container.pendingFocusRequest)
+
+        // Programmatic focus defers, then settles; cancelling a queued resign keeps first responder intact.
+        container.scheduleFocusTransition(focused: true, retriesRemaining: 2)
+        #expect(!container.textView.isFirstResponder, "scheduleFocusTransition(focused: true) must not focus synchronously")
+        await nextMainQueueTurn()
+        #expect(settle(window) { container.textView.isFirstResponder })
+
+        container.scheduleFocusTransition(focused: false)
+        container.cancelPendingFocusTransitions()
+        await nextMainQueueTurn()
+        #expect(container.textView.isFirstResponder, "cancelPendingFocusTransitions must drop queued resign")
+    }
+
+    /// FIFO behind queued main-queue focus transitions, rather than a timing sleep.
+    private func nextMainQueueTurn() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
     private func findComposerTextView(in view: UIView) -> ComposerTextView? {
         if let tv = view as? ComposerTextView { return tv }
         for subview in view.subviews {

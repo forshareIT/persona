@@ -430,6 +430,9 @@ final class ComposerTextView: UITextView {
     var pendingExternalSelection: NSRange?
     /// True while restoring `pendingExternalSelection` across `becomeFirstResponder()`, preventing transient caret echoes.
     var isRestoringFocusSelection: Bool = false
+    private var pendingResignRequest: Bool = false
+    private var focusTransitionScheduled: Bool = false
+    private var focusTransitionGeneration: UInt64 = 0
 
     var onMetricsPublish: ((BoundedComposerMetrics) -> Void)?
 
@@ -499,7 +502,9 @@ final class ComposerTextView: UITextView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil {
-            fulfillPendingFocusIfNeeded()
+            if pendingFocusRequest {
+                scheduleFocusTransition(focused: true, retriesRemaining: 12)
+            }
             reconcileMeasurementIfNeeded()
         }
     }
@@ -568,11 +573,67 @@ final class ComposerTextView: UITextView {
         }
     }
 
-    func fulfillPendingFocusIfNeeded(retriesRemaining: Int = 0) {
+    func cancelPendingFocusTransitions() {
+        focusTransitionGeneration &+= 1
+        pendingFocusRequest = false
+        pendingResignRequest = false
+        focusTransitionScheduled = false
+    }
+
+    /// Schedules UIKit first-responder changes outside SwiftUI's `updateUIView` / `didMoveToWindow`
+    /// AttributeGraph update pass. Calling `becomeFirstResponder()` or `resignFirstResponder()`
+    /// synchronously inside `AG::Graph::UpdateStack::update()` re-enters SwiftUI's responder bridge
+    /// (`AGGraphGetWeakValue`) and can deadlock in an AttributeGraph cycle (`AG::Graph::print_cycle`).
+    func scheduleFocusTransition(focused: Bool, retriesRemaining: Int = 12) {
+        if focused {
+            if pendingFocusRequest && focusTransitionScheduled && !pendingResignRequest {
+                return
+            }
+            focusTransitionGeneration &+= 1
+            let generation = focusTransitionGeneration
+            pendingFocusRequest = true
+            pendingResignRequest = false
+            focusTransitionScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.focusTransitionGeneration == generation else { return }
+                self.focusTransitionScheduled = false
+                self.fulfillPendingFocusIfNeeded(retriesRemaining: retriesRemaining, generation: generation)
+            }
+        } else {
+            if pendingResignRequest && focusTransitionScheduled && !pendingFocusRequest {
+                return
+            }
+            focusTransitionGeneration &+= 1
+            let generation = focusTransitionGeneration
+            pendingFocusRequest = false
+            guard textView.isFirstResponder else {
+                pendingResignRequest = false
+                focusTransitionScheduled = false
+                return
+            }
+            pendingResignRequest = true
+            focusTransitionScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.focusTransitionGeneration == generation else { return }
+                self.focusTransitionScheduled = false
+                guard self.pendingResignRequest else { return }
+                self.pendingResignRequest = false
+                if self.textView.isFirstResponder {
+                    self.textView.resignFirstResponder()
+                }
+            }
+        }
+    }
+
+    func fulfillPendingFocusIfNeeded(retriesRemaining: Int = 0, generation: UInt64? = nil) {
+        if let generation, generation != focusTransitionGeneration {
+            return
+        }
         guard pendingFocusRequest, window != nil, textView.isEditable, !textView.isFirstResponder else {
             if textView.isFirstResponder { pendingFocusRequest = false }
             return
         }
+        let activeGeneration = generation ?? focusTransitionGeneration
         let restoringRange = pendingExternalSelection
         isRestoringFocusSelection = restoringRange != nil
         defer { isRestoringFocusSelection = false }
@@ -600,7 +661,7 @@ final class ComposerTextView: UITextView {
         } else if retriesRemaining > 0 {
             // A dismissing modal sheet (e.g. ComposerPageEditor) may temporarily reject first responder for a few frames.
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
-                self?.fulfillPendingFocusIfNeeded(retriesRemaining: retriesRemaining - 1)
+                self?.fulfillPendingFocusIfNeeded(retriesRemaining: retriesRemaining - 1, generation: activeGeneration)
             }
         }
     }
@@ -899,13 +960,9 @@ struct BoundedComposerEditorRepresentable: UIViewRepresentable {
             if shouldSyncFocus {
                 coordinator.lastRequestedFocus = wantsFocus
                 if wantsFocus {
-                    container.pendingFocusRequest = true
-                    container.fulfillPendingFocusIfNeeded(retriesRemaining: 12)
+                    container.scheduleFocusTransition(focused: true, retriesRemaining: 12)
                 } else {
-                    container.pendingFocusRequest = false
-                    if textView.isFirstResponder {
-                        textView.resignFirstResponder()
-                    }
+                    container.scheduleFocusTransition(focused: false)
                 }
             }
         }
@@ -1027,7 +1084,7 @@ struct BoundedComposerEditorRepresentable: UIViewRepresentable {
             lastRequestedFocus = true
             pendingEndEditingSync = false
             pendingBeginEditingSync = true
-            container?.pendingFocusRequest = false
+            container?.cancelPendingFocusTransitions()
             container?.isFocusedState = true
             if let container, !container.isRestoringFocusSelection {
                 container.pendingExternalSelection = nil
@@ -1054,7 +1111,7 @@ struct BoundedComposerEditorRepresentable: UIViewRepresentable {
         func textViewDidEndEditing(_ textView: UITextView) {
             lastRequestedFocus = false
             pendingBeginEditingSync = false
-            container?.pendingFocusRequest = false
+            container?.cancelPendingFocusTransitions()
             container?.isFocusedState = false
             guard parent.isFocused else {
                 pendingEndEditingSync = false

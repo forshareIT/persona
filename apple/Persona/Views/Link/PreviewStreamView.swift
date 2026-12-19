@@ -478,10 +478,18 @@ private struct StreamKeyboardInput: UIViewRepresentable {
                 Task { @MainActor in isActive = active }
             }
         }
+        let coordinator = context.coordinator
+        coordinator.desiredActive = isActive
         if isActive && !field.isFirstResponder {
-            field.becomeFirstResponder()
+            DispatchQueue.main.async { [weak field, weak coordinator] in
+                guard let field, let coordinator, coordinator.desiredActive, !field.isFirstResponder, field.window != nil else { return }
+                field.becomeFirstResponder()
+            }
         } else if !isActive && field.isFirstResponder {
-            field.resignFirstResponder()
+            DispatchQueue.main.async { [weak field, weak coordinator] in
+                guard let field, let coordinator, !coordinator.desiredActive, field.isFirstResponder else { return }
+                field.resignFirstResponder()
+            }
         }
     }
 
@@ -493,6 +501,7 @@ private struct StreamKeyboardInput: UIViewRepresentable {
         var onText: (String) -> Void
         var onKey: (String, String, Int, String?) -> Void
         var onActiveChange: ((Bool) -> Void)?
+        var desiredActive = false
 
         init(onText: @escaping (String) -> Void, onKey: @escaping (String, String, Int, String?) -> Void) {
             self.onText = onText
@@ -514,6 +523,7 @@ private struct StreamKeyboardInput: UIViewRepresentable {
         }
 
         func textFieldDidEndEditing(_ textField: UITextField) {
+            desiredActive = false
             onActiveChange?(false)
         }
     }
