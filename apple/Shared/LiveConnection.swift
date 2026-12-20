@@ -34,7 +34,7 @@ nonisolated enum ServerEvent: Sendable {
     case sessionsList(revision: String, changes: SessionListChanges? = nil, spaceOrder: Bool = false)
     /// hasMore is nil when the event cannot know (a catch-up after since_seq): only pages from the end tell. moreAfter:
     /// the hub capped a catch-up, more came after these.
-    case items(SessionKey, [Item], backlog: Bool, hasMore: Bool?, span: ItemSpan, moreAfter: Bool, tailBranches: [BranchSummary]? = nil, fallback: Bool = false)
+    case items(SessionKey, [Item], backlog: Bool, hasMore: Bool?, span: ItemSpan, moreAfter: Bool, tailBranches: [BranchSummary]? = nil, fallback: Bool = false, batchMore: Bool = false)
     case screen(SessionKey, text: String, status: SessionStatus)
     case delta(SessionKey, text: String)
     /// Claude's current status line; nil clears it on recovery, turn end or unwatch.
@@ -173,10 +173,12 @@ nonisolated enum ServerEvent: Sendable {
         var backlog: Bool?
         var hasMore: Bool?
         var moreAfter: Bool?
+        var batchMore: Bool?
         var fallback: Bool?
         var history: String?
         var fromSeq: Int?
         var toSeq: Int?
+        var committedToSeq: Int?
         var clearFloorSeq: Int?
         var text: String?
         var status: SessionStatus?
@@ -282,7 +284,8 @@ nonisolated enum ServerEvent: Sendable {
             case hubID = "hub_id", hubName = "hub_name", fp, fpNext = "fp_next", protocolVersion = "protocol", minAppBuild = "min_app_build", minClientProtocol = "min_client_protocol", publicURL = "public_url"
             case settingsChanged = "settings_changed", olAccount = "ol_account"
             case machineID = "machine_id", sessionID = "session_id", hasMore = "has_more", callID = "call_id",
-                 moreAfter = "more_after", fromSeq = "from_seq", toSeq = "to_seq", tailBranches = "tail_branches",
+                 moreAfter = "more_after", batchMore = "batch_more", fromSeq = "from_seq", toSeq = "to_seq", committedToSeq = "committed_to_seq",
+                 tailBranches = "tail_branches",
                  lastAssistantMessage = "last_assistant_message", feedIDs = "feed_ids", sessionIDs = "session_ids"
         }
     }
@@ -368,8 +371,8 @@ nonisolated enum ServerEvent: Sendable {
         case "items":
             guard let key else { return nil }
             return .items(key, e.items ?? [], backlog: e.backlog ?? false, hasMore: e.hasMore,
-                          span: ItemSpan(history: e.history, from: e.fromSeq, to: e.toSeq, clearFloorSeq: e.clearFloorSeq), moreAfter: e.moreAfter ?? false,
-                          tailBranches: e.tailBranches, fallback: e.fallback == true)
+                          span: ItemSpan(history: e.history, from: e.fromSeq, to: e.toSeq, committedToSeq: e.committedToSeq, clearFloorSeq: e.clearFloorSeq), moreAfter: e.moreAfter ?? false,
+                          tailBranches: e.tailBranches, fallback: e.fallback == true, batchMore: e.batchMore == true)
         case "screen":
             guard let key else { return nil }
             return .screen(key, text: e.text ?? "", status: e.status ?? .unknown)
@@ -506,8 +509,8 @@ nonisolated extension ServerEvent {
         switch self {
         case .machines(let list): return .machines(list.map { var m = $0; m.group = group; return m })
         case .sessions(let machine, let list): return .sessions(machineID: machine, list.map { var s = $0; s.group = group; return s })
-        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter, let tailBranches, let fallback):
-            return .items(k(key), items, backlog: backlog, hasMore: hasMore, span: span, moreAfter: moreAfter, tailBranches: tailBranches, fallback: fallback)
+        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter, let tailBranches, let fallback, let batchMore):
+            return .items(k(key), items, backlog: backlog, hasMore: hasMore, span: span, moreAfter: moreAfter, tailBranches: tailBranches, fallback: fallback, batchMore: batchMore)
         case .screen(let key, let text, let status): return .screen(k(key), text: text, status: status)
         case .delta(let key, let text): return .delta(k(key), text: text)
         case .conversationDeleted(let key): return .conversationDeleted(k(key))

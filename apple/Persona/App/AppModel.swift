@@ -3902,14 +3902,19 @@ final class AppModel {
         }
     }
 
-    /// Asks for everything after what the chat holds without holes (`covered`), or the last exchanges if nothing. Built
-    /// only to be sent: the moves of the session's rev heard so far count as read (`AgentSync.subscribing`).
+    /// Asks for everything after the chat's stable committed cursor (`stableCovered`), or the last exchanges if
+    /// nothing. Built only to be sent: the moves of the session's rev heard so far count as read
+    /// (`AgentSync.subscribing`).
     private func subscribeMessage(_ key: SessionKey) -> [String: Any] {
         AgentSync.shared.subscribing(key)
         var msg: [String: Any] = ["type": "subscribe", "machine_id": key.machineID, "session_id": key.sessionID, "lazy_images": true,
                                   "fold_work": true]
-        let covered = chat(key).covered
-        if covered > 0 { msg["since_seq"] = covered }
+        let store = chat(key)
+        let since = store.stableCovered
+        if since > 0 { msg["since_seq"] = since }
+        #if DEBUG && os(iOS)
+        ProductionContinuityShadow.shared.recordSubscribeCursor(since > 0 ? since : nil, for: store)
+        #endif
         return msg
     }
     /// The chat's store if one is in memory (never creates one: background sync writes to the disk cache instead).
@@ -3944,7 +3949,8 @@ final class AppModel {
     /// Native continuity through its adapter. DEBUG instrumentation is isolated here; Release executes the same
     /// ChatStore methods directly and never carries the shadow's types or launch switches.
     private func applyBatch(_ store: ChatStore, kind: NativeContinuityInput.Kind, items: [Item], span: ItemSpan,
-                            backlog: Bool = false, hasMore: Bool? = nil, moreAfter: Bool = false, fallback: Bool = false) -> ChatStore.Gap {
+                            backlog: Bool = false, hasMore: Bool? = nil, moreAfter: Bool = false,
+                            fallback: Bool = false, batchMore: Bool = false) -> ChatStore.Gap {
         guard store.acceptsClearBoundary(span) else { return .none }
         #if DEBUG
         let before = (count: store.items.count, resets: store.resets, history: store.history)
@@ -3958,12 +3964,14 @@ final class AppModel {
         applyClearBoundary(span, to: store)
         #if DEBUG
         let gap = store.apply(.batch(kind, items: items, span: span, backlog: backlog,
-                                     hasMore: hasMore, moreAfter: moreAfter, fallback: fallback)) ?? .none
+                                     hasMore: hasMore, moreAfter: moreAfter, fallback: fallback,
+                                     batchMore: batchMore)) ?? .none
         #else
-        let gap = store.apply(items, span: span, backlog: backlog, hasMore: hasMore, moreAfter: moreAfter, fallback: fallback)
+        let gap = store.apply(items, span: span, backlog: backlog, hasMore: hasMore, moreAfter: moreAfter,
+                              fallback: fallback, authoritativeTail: kind == .latest, batchMore: batchMore)
         #endif
         #if os(iOS)
-        if kind == .after, !moreAfter, case .none = gap { pendingSpeechBacklog.remove(store.key) }
+        if kind == .after, !moreAfter, !batchMore, case .none = gap { pendingSpeechBacklog.remove(store.key) }
         #endif
         return gap
     }
@@ -3996,8 +4004,8 @@ final class AppModel {
 
     /// An independent HTTP response can finish a core fill or leave its next-page effect outstanding. The shadow
     /// checks that actual effect rather than inferring native scheduling across an await or through the fill gate.
-    func applyPrefetch(_ store: ChatStore, items: [Item], span: ItemSpan, moreAfter: Bool) -> ChatStore.Gap {
-        applyBatch(store, kind: .after, items: items, span: span, moreAfter: moreAfter)
+    func applyPrefetch(_ store: ChatStore, items: [Item], span: ItemSpan, moreAfter: Bool, fallback: Bool = false) -> ChatStore.Gap {
+        applyBatch(store, kind: .after, items: items, span: span, moreAfter: moreAfter, fallback: fallback)
     }
 
     /// Per-session generation and bounded retry tracking for `GET /items` recovery (#22336).
@@ -4103,14 +4111,18 @@ final class AppModel {
         }
         do {
             let cached = chat(key)
-            if !cached.items.isEmpty, cached.covered > 0 {
-                // A restored continuous window opens at once; sync only what arrived after its covered cursor.
-                let response = try await api.items(key, afterSeq: cached.covered)
+            let afterSeq = cached.stableCovered
+            if !cached.items.isEmpty, afterSeq > 0, !cached.hasFallbackItems, !cached.partial {
+                // A restored continuous window opens at once; sync only what arrived after its stable covered cursor.
+                #if DEBUG && os(iOS)
+                ProductionContinuityShadow.shared.recordAfterCursor(afterSeq, for: cached)
+                #endif
+                let response = try await api.items(key, afterSeq: afterSeq)
                 guard !Task.isCancelled, itemsLoadGenerations[key] == generation else { return }
                 if response.moreAfter != true {
                     guard cached.acceptsClearBoundary(response.span) else { return }
                     let isFallback = response.fallback == true
-                    let gap = applyBatch(cached, kind: .latest, items: response.items, span: response.span,
+                    let gap = applyBatch(cached, kind: .pushed, items: response.items, span: response.span,
                                          backlog: true, moreAfter: false, fallback: isFallback)
                     cached.applyTailBranches(response.tailBranches, authoritative: false)
                     cached.setRetryingItems(false)
@@ -4212,49 +4224,91 @@ final class AppModel {
         }
     }
 
-    /// Fetches what comes after the chat's `covered`, page by page, until it is whole; past 8 pages it starts over from
-    /// the latest page instead.
-    func fill(_ key: SessionKey, shouldApply: (@MainActor () -> Bool)? = nil) async {
-        guard shouldApply?() ?? true, let api = api(key.group), !filling.contains(key) else { return }
+    /// Fetches what comes after the chat's stable committed cursor (`stableCovered`), page by page, until it is whole;
+    /// past 8 pages it starts over from the latest page instead.
+    func fill(_ key: SessionKey, startingAfter: Int? = nil, shouldApply: (@MainActor () -> Bool)? = nil) async {
+        _ = await fillCheckingFallback(key, startingAfter: startingAfter, shouldApply: shouldApply)
+    }
+
+    /// Same as `fill`, returning `true` if any fetched page or follow-up reload was served as a degraded `fallback`.
+    func fillCheckingFallback(_ key: SessionKey, startingAfter: Int? = nil, shouldApply: (@MainActor () -> Bool)? = nil) async -> Bool {
+        guard shouldApply?() ?? true, let api = api(key.group), !filling.contains(key) else { return false }
         filling.insert(key)
         let store = chat(key)
         var completed = false
+        var sawFallback = false
         defer {
             filling.remove(key)
             #if DEBUG && os(iOS)
             ProductionContinuityShadow.shared.fillCompleted(completed, in: store)
             #endif
         }
+        var nextAfter = startingAfter ?? store.stableCovered
         for _ in 0..<8 {
-            guard shouldApply?() ?? true else { return }
+            guard shouldApply?() ?? true else { return sawFallback }
+            let afterSeq = nextAfter
+            #if DEBUG && os(iOS)
+            ProductionContinuityShadow.shared.recordAfterCursor(afterSeq, for: store)
+            #endif
             let response: APIClient.NewerResponse?
             do {
-                response = try await api.items(key, afterSeq: store.covered)
+                response = try await api.items(key, afterSeq: afterSeq)
             } catch {
                 #if DEBUG
-                ChatTrace.shared.note(key, "fill failed after covered=\(store.covered): \(ChatTrace.failure(error))")
+                ChatTrace.shared.note(key, "fill failed after seq=\(afterSeq): \(ChatTrace.failure(error))")
                 #endif
                 response = nil
             }
-            guard shouldApply?() ?? true else { return }
-            guard let r = response, store.acceptsClearBoundary(r.span) else { return }
-            let gap = applyBatch(store, kind: .after, items: r.items, span: r.span, moreAfter: r.moreAfter == true, fallback: r.fallback == true)
+            guard shouldApply?() ?? true else { return sawFallback }
+            guard let r = response, store.acceptsClearBoundary(r.span) else { return sawFallback }
+            let coveredBefore = store.covered
+            let moreAfter = r.moreAfter == true
+            let isFallback = r.fallback == true
+            if isFallback { sawFallback = true }
+            let contiguousMore = moreAfter && r.span.from.map { $0 <= coveredBefore } == true
+            let gap = applyBatch(store, kind: .after, items: r.items, span: r.span, moreAfter: moreAfter, fallback: isFallback)
             store.applyTailBranches(r.tailBranches, authoritative: false)
             switch gap {
-            case .none: completed = true; return
-            case .fill: continue
-            case .reload: await reload(key, shouldApply: shouldApply); completed = true; return
+            case .none: completed = true; return sawFallback
+            case .fill:
+                let progressed = store.covered > coveredBefore
+                    || r.span.to.map { $0 > coveredBefore || $0 > afterSeq } == true
+                guard progressed else { completed = true; return sawFallback }
+                if contiguousMore {
+                    if let to = r.span.to {
+                        if store.committedToSeq != nil {
+                            nextAfter = to > afterSeq ? to : store.stableCovered
+                        } else {
+                            nextAfter = max(to, store.stableCovered)
+                        }
+                    } else {
+                        nextAfter = store.stableCovered
+                    }
+                } else {
+                    nextAfter = store.stableCovered
+                }
+                continue
+            case .reload:
+                if await reloadCheckingFallback(key, shouldApply: shouldApply) { sawFallback = true }
+                completed = true
+                return sawFallback
             }
         }
-        await reload(key, shouldApply: shouldApply)
+        if await reloadCheckingFallback(key, shouldApply: shouldApply) { sawFallback = true }
         completed = true
+        return sawFallback
     }
 
     /// Starts the chat over from the latest page (the hole was too big, or the transcript was replaced).
     func reload(_ key: SessionKey, shouldApply: (@MainActor () -> Bool)? = nil) async {
+        _ = await reloadCheckingFallback(key, shouldApply: shouldApply)
+    }
+
+    /// Same as `reload`, returning `true` when the hub answered with a degraded `fallback` page.
+    func reloadCheckingFallback(_ key: SessionKey, shouldApply: (@MainActor () -> Bool)? = nil) async -> Bool {
         guard shouldApply?() ?? true, let api = api(key.group) else {
             if shouldApply?() ?? true { chat(key).clearPendingReload() }
-            return
+            return false
         }
         var applied = false
         #if DEBUG && os(iOS)
@@ -4269,9 +4323,9 @@ final class AppModel {
         }
         do {
             let page = try await api.items(key, beforeSeq: nil, foldBackground: requestsBackgroundFolds(key))
-            guard shouldApply?() ?? true else { return }
+            guard shouldApply?() ?? true else { return false }
             let targetStore = chat(key)
-            guard targetStore.acceptsClearBoundary(page.span) else { return }
+            guard targetStore.acceptsClearBoundary(page.span) else { return false }
             let isFallback = page.fallback == true
             replaceBatch(targetStore, items: page.items, hasMore: page.hasMore, span: page.span, fallback: isFallback)
             applied = true
@@ -4286,6 +4340,7 @@ final class AppModel {
             completed = true
             #endif
             ChatTrace.shared.note(key, "reload n=\(page.items.count) to=\(page.span.to.map(String.init) ?? "?") kept=\(chat(key).items.count - page.items.count)")
+            return isFallback
         } catch {
             #if DEBUG
             ChatTrace.shared.note(key, "reload failed: \(ChatTrace.failure(error))")
@@ -4306,6 +4361,7 @@ final class AppModel {
                     }
                 }
             }
+            return false
         }
     }
 
@@ -5431,14 +5487,14 @@ final class AppModel {
                 existingChat(SessionKey(group: receipt.key.group, machineID: machineID, sessionID: sessionID))?
                     .receiveSendReceipt(id, state: state)
             }
-        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter, let tailBranches, let fallback):
+        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter, let tailBranches, let fallback, let batchMore):
             guard !isDeletedConversation(key) else { break }
             if backlog { connection.caughtUp(Self.catchUpPart(key)) }
             let store = chat(key)
             guard store.acceptsClearBoundary(span) else { break }
             #if os(iOS)
             if backlog {
-                if moreAfter, isSubscribed(key), UIDevice.current.userInterfaceIdiom == .phone { pendingSpeechBacklog.insert(key) }
+                if moreAfter || batchMore, isSubscribed(key), UIDevice.current.userInterfaceIdiom == .phone { pendingSpeechBacklog.insert(key) }
                 else { pendingSpeechBacklog.remove(key) }
             }
             if let replySpeech, replySpeech.key == key {
@@ -5446,9 +5502,13 @@ final class AppModel {
             }
             #endif
             let hadTailBranches = !store.tailBranches.isEmpty
+            // Subscribe backlogs from the end (`backlog && span.from == nil`) are authoritative latest pages carrying
+            // the hub's `committed_to_seq` watermark (including explicit 0); routing them through `.latest` lets
+            // `ChatStore` prune replaced synthetic tails when `committed_to_seq == 0` reconnects without `since_seq`.
             let gap = applyBatch(store, kind: backlog && span.from == nil ? .latest : .pushed, items: items, span: span,
-                                 backlog: backlog, hasMore: hasMore, moreAfter: moreAfter, fallback: fallback)
-            if backlog && !fallback && !moreAfter {
+                                 backlog: backlog, hasMore: hasMore, moreAfter: moreAfter, fallback: fallback,
+                                 batchMore: batchMore)
+            if backlog && !fallback && !moreAfter && !batchMore {
                 cancelItemsAutoRetry(key, invalidateGeneration: false)
             }
             if let tailBranches { store.applyTailBranches(tailBranches, authoritative: true) }

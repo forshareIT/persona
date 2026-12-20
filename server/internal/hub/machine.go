@@ -841,11 +841,10 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 		m.hub.reindexSessions(m)
 	case "session.items":
 		var p struct {
-			SessionID      string       `json:"session_id"`
-			Items          []proto.Item `json:"items"`
-			MoreAfter      bool         `json:"more_after"`
-			BatchMore      bool         `json:"batch_more"`
-			CommittedToSeq *int         `json:"committed_to_seq"`
+			SessionID string       `json:"session_id"`
+			Items     []proto.Item `json:"items"`
+			MoreAfter bool         `json:"more_after"`
+			BatchMore bool         `json:"batch_more"`
 			itemSpan
 		}
 		// A batch without items still matters when it has a span: it moves the apps' "complete up to" forward.
@@ -875,7 +874,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			sessioncache.NewSpan(p.History, p.FromSeq, p.ToSeq, p.ClearFloorSeq), p.MoreAfter, p.BatchMore, p.CommittedToSeq, p.Items)
 		p.Items = m.hub.withInjected(p.Items)
 		m.hub.ttft.Annotate(m.cfg.ID, p.SessionID, p.Items, true)
-		m.hub.itemsToSubscribers(m.cfg.ID, p.SessionID, p.Items, p.itemSpan, p.MoreAfter)
+		m.hub.itemsToSubscribers(m.cfg.ID, p.SessionID, p.Items, p.itemSpan, p.MoreAfter, p.BatchMore)
 	case "session.screen":
 		var p struct {
 			SessionID string `json:"session_id"`

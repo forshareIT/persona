@@ -68,6 +68,7 @@ final class ChatTrace {
         let range = seqs.min().map { lo in "\(lo)-\(seqs.max() ?? lo)" } ?? "-"
         let kinds = Dictionary(grouping: items, by: { kindCode($0) }).map { "\($0.key)\($0.value.count)" }.sorted().joined(separator: ",")
         return "items n=\(items.count) seq=\(range) [\(kinds)] span=\(span.from.map(String.init) ?? "end")..\(span.to.map(String.init) ?? "?")"
+            + (span.committedToSeq.map { " committed=\($0)" } ?? "")
             + (backlog ? " backlog" : "") + " gap=\(gap) covered=\(covered) resets=\(resets)"
     }
 
